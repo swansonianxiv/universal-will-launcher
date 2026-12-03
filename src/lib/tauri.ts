@@ -1,0 +1,103 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppSettings,
+  BootstrapPayload,
+  DeepLinkResolved,
+  DeployResult,
+  GameBananaCategory,
+  GameBananaFeedResponse,
+  GameBananaFile,
+  GameBananaModSummary,
+  GameHealthStatus,
+  InstalledGame,
+  ModConflict,
+  ModItem,
+  ModProfile,
+  ProtocolStatus,
+} from "../types";
+
+export const api = {
+  getBootstrapState: () => invoke<BootstrapPayload>("get_bootstrap_state"),
+  scanGames: () => invoke<InstalledGame[]>("scan_games"),
+  addCustomGame: (params: {
+    directory: string;
+    definitionId?: string | null;
+    customName?: string | null;
+    gamebananaId?: number | null;
+  }) => invoke<InstalledGame>("add_custom_game", params),
+  removeGame: (gameId: string) => invoke<InstalledGame[]>("remove_game", { gameId }),
+  updateGameSettings: (params: {
+    gameId: string;
+    customLaunchCommand: string | null;
+    launchArgs: string;
+    gamebananaId: number | null;
+  }) => invoke<InstalledGame>("update_game_settings", params),
+
+  getGameHealth: (gameId: string) => invoke<GameHealthStatus>("get_game_health", { gameId }),
+  prepareDbfzEac: (gameId: string) => invoke<string>("prepare_dbfz_eac", { gameId }),
+
+  importLocalMod: (params: {
+    gameId: string;
+    sourcePath: string;
+    customName?: string | null;
+  }) => invoke<ModItem>("import_local_mod", params),
+  toggleMod: (modId: string, enabled: boolean) =>
+    invoke<ModItem>("toggle_mod", { modId, enabled }),
+  toggleModPak: (modId: string, relativePath: string, enabled: boolean) =>
+    invoke<ModItem>("toggle_mod_pak", { modId, relativePath, enabled }),
+  reorderMods: (gameId: string, orderedModIds: string[]) =>
+    invoke<ModItem[]>("reorder_mods", { gameId, orderedModIds }),
+  renameMod: (modId: string, newName: string) =>
+    invoke<ModItem>("rename_mod", { modId, newName }),
+  deleteMod: (modId: string) => invoke<string>("delete_mod", { modId }),
+
+  getModConflicts: (gameId: string) => invoke<ModConflict[]>("get_mod_conflicts", { gameId }),
+  deployGameMods: (gameId: string) => invoke<DeployResult>("deploy_game_mods", { gameId }),
+  cleanGameMods: (gameId: string) => invoke<string[]>("clean_game_mods", { gameId }),
+  launchGame: (gameId: string, modded: boolean) =>
+    invoke<string>("launch_game_cmd", { gameId, modded }),
+
+  createProfile: (params: {
+    gameId: string;
+    name: string;
+    description: string;
+    copyFromCurrent: boolean;
+  }) => invoke<ModProfile>("create_profile", params),
+  switchProfile: (gameId: string, profileId: string) =>
+    invoke<ModItem[]>("switch_profile", { gameId, profileId }),
+  renameProfile: (profileId: string, name: string, description: string) =>
+    invoke<ModProfile>("rename_profile", { profileId, name, description }),
+  deleteProfile: (gameId: string, profileId: string) =>
+    invoke<string>("delete_profile", { gameId, profileId }),
+
+  updateSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("update_settings", { settings }),
+  openPathInFileManager: (path: string) =>
+    invoke<void>("open_path_in_file_manager", { path }),
+
+  gbFetchFeed: (params: {
+    gamebananaId: number;
+    modelType: string;
+    sort: string;
+    page: number;
+    perPage: number;
+    search: string | null;
+    categoryId: number | null;
+    includeNsfw: boolean;
+  }) => invoke<GameBananaFeedResponse>("gb_fetch_feed", params),
+  gbFetchCategories: (gamebananaId: number, modelType: string) =>
+    invoke<GameBananaCategory[]>("gb_fetch_categories", { gamebananaId, modelType }),
+  gbFetchModDetails: (modelType: string, modId: number) =>
+    invoke<GameBananaModSummary>("gb_fetch_mod_details", { modelType, modId }),
+  gbDownloadAndInstall: (params: {
+    gameId: string;
+    modSummary: GameBananaModSummary;
+    file: GameBananaFile;
+  }) => invoke<ModItem>("gb_download_and_install", params),
+  resolveUnverumUri: (rawUri: string) =>
+    invoke<DeepLinkResolved>("resolve_unverum_uri", { rawUri }),
+
+  registerProtocol: () => invoke<ProtocolStatus>("register_protocol"),
+  getProtocolStatus: () => invoke<ProtocolStatus>("get_protocol_status"),
+  getModsStorageDir: () => invoke<string>("get_mods_storage_dir"),
+};
