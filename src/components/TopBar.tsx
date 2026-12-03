@@ -25,10 +25,10 @@ interface TopBarProps {
 
 const TAB_TITLES: Record<NavTab, string> = {
   dashboard: "Dashboard",
-  mods: "My Mods",
-  browse: "Browse Mods",
-  profiles: "Profiles & Loadouts",
-  downloads: "Downloads & 1-Click Links",
+  mods: "My mods",
+  browse: "Browse mods",
+  profiles: "Profiles",
+  downloads: "Downloads",
   settings: "Settings",
 };
 
@@ -60,10 +60,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
 
   return (
-    <header className="h-16 shrink-0 px-6 bg-[var(--bg-sidebar)]/80 backdrop-blur-md border-b border-[var(--border-subtle)] flex items-center justify-between gap-4 select-none">
+    <header className="h-14 shrink-0 px-6 bg-[var(--bg-base)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-4 select-none">
       {/* Left: Section title + Quick Profile Selector */}
       <div className="flex items-center gap-4 min-w-0">
-        <h1 className="text-base font-bold text-[var(--text-primary)] tracking-tight truncate">
+        <h1 className="text-[15px] font-medium text-[var(--text-primary)] truncate">
           {TAB_TITLES[activeTab]}
         </h1>
 
@@ -71,17 +71,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="relative" ref={dropdownRef}>
             <button
               onClick={() => setProfileOpen((v) => !v)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              className="h-8 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
             >
-              <Layers className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-              <span className="max-w-[140px] truncate">{activeProfile.name}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <Layers className="w-4 h-4 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
+              <span className="max-w-36 truncate">{activeProfile.name}</span>
+              <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
             </button>
 
             {profileOpen && (
-              <div className="absolute left-0 mt-1.5 w-56 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl py-1.5 z-50">
-                <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  Switch Loadout
+              <div className="absolute left-0 mt-2 w-60 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-1 z-50">
+                <div className="px-3 py-1.5 text-xs font-medium text-[var(--text-muted)]">
+                  Switch loadout
                 </div>
                 {profiles.map((p) => {
                   const isCurrent = p.id === activeProfile.id;
@@ -93,18 +93,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                         setProfileOpen(false);
                         if (!isCurrent) onSwitchProfile(p.id);
                       }}
-                      className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      className={`w-full h-8 px-3 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
                         isCurrent
-                          ? "bg-[var(--accent-soft)] text-[var(--accent-primary)] font-semibold"
-                          : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/60"
                       }`}
                     >
                       <span className="truncate">{p.name}</span>
-                      <span className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[10px] text-[var(--text-muted)]">
-                          {count} active
-                        </span>
-                        {isCurrent && <Check className="w-3.5 h-3.5" />}
+                      <span className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[var(--text-muted)]">
+                        <span>{count}</span>
+                        {isCurrent && (
+                          <Check className="w-4 h-4 text-[var(--accent-text)]" strokeWidth={1.5} />
+                        )}
                       </span>
                     </button>
                   );
@@ -116,46 +116,45 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Right: Deploy + Launch Controls */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      <div className="flex items-center gap-2 shrink-0">
         {activeGame && (
           <>
             <button
               onClick={onDeploy}
               disabled={isDeploying || isLaunching}
               title="Build ~mods folder and copy .sig files without launching"
-              className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] transition-all disabled:opacity-50 cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 disabled:opacity-50 cursor-pointer"
             >
               {isDeploying ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
               ) : (
-                <Hammer className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                <Hammer className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
               )}
-              <span>Build Loadout</span>
+              <span>Build</span>
             </button>
 
             <button
               onClick={() => onLaunch(false)}
               disabled={isDeploying || isLaunching}
               title="Clean ~mods and launch game vanilla"
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all disabled:opacity-50 cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 disabled:opacity-50 cursor-pointer"
             >
-              <ShieldOff className="w-3.5 h-3.5" />
+              <ShieldOff className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
               <span>Vanilla</span>
             </button>
 
             <button
               onClick={() => onLaunch(true)}
               disabled={isDeploying || isLaunching}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white shadow-[0_4px_16px_-2px_var(--accent-glow)] transition-all disabled:opacity-50 cursor-pointer"
+              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 disabled:opacity-50 cursor-pointer tabular-nums"
             >
               {isLaunching ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
               ) : (
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <Play className="w-4 h-4" strokeWidth={1.5} />
               )}
               <span>
-                Launch Modded
-                {enabledModCount > 0 ? ` (${enabledModCount})` : ""}
+                Launch modded{enabledModCount > 0 ? ` (${enabledModCount})` : ""}
               </span>
             </button>
           </>

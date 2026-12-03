@@ -17,6 +17,21 @@ impl Default for DeployMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum LaunchMode {
+    Auto,
+    SteamApplaunch,
+    DirectProton,
+    CustomCommand,
+}
+
+impl Default for LaunchMode {
+    fn default() -> Self {
+        LaunchMode::Auto
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub enum GameSource {
     Steam,
     CustomDirectory,
@@ -41,8 +56,18 @@ pub struct GameDefinition {
     pub supports_ue4ss: bool,
     pub has_eac: bool,
     pub accent_color: String,
+    /// Arguments forced automatically when starting modded (e.g. `["-fileopenlog"]`)
+    #[serde(default)]
+    pub required_mod_args: Vec<String>,
+    /// DLL overrides forced automatically when detected or required (e.g. `["dwmapi", "dsound"]`)
+    #[serde(default)]
+    pub required_dll_overrides: Vec<String>,
     pub proton_launch_hint: Option<String>,
     pub notes: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +87,14 @@ pub struct InstalledGame {
     pub steam_app_id: Option<String>,
     pub gamebanana_id: Option<u64>,
     pub source: GameSource,
+    #[serde(default)]
+    pub launch_mode: LaunchMode,
+    #[serde(default = "default_true")]
+    pub force_mod_launch_options: bool,
+    #[serde(default)]
+    pub required_mod_args: Vec<String>,
+    #[serde(default)]
+    pub required_dll_overrides: Vec<String>,
     pub custom_launch_command: Option<String>,
     pub launch_args: String,
     pub uses_sig: bool,
@@ -72,6 +105,24 @@ pub struct InstalledGame {
     pub proton_launch_hint: Option<String>,
     pub notes: Option<String>,
     pub last_deployed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModdedLaunchPlan {
+    pub game_id: String,
+    pub effective_mode: String, // "steam-applaunch" | "direct-proton" | "custom-command" | "steam-uri" | "native"
+    pub forced_args: Vec<String>,
+    pub detected_hook_dlls: Vec<String>,
+    pub effective_dll_overrides: Vec<String>,
+    pub wine_dll_overrides_env: Option<String>,
+    pub command_preview: String,
+    pub steam_launch_options_line: String,
+    pub detected_proton_name: Option<String>,
+    pub detected_proton_path: Option<String>,
+    pub compat_data_path: Option<String>,
+    pub steam_localconfig_synced: bool,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +149,10 @@ pub struct ModItem {
     pub author: Option<String>,
     pub description: Option<String>,
     pub category: Option<String>,
+    #[serde(default)]
+    pub root_category: Option<String>,
+    #[serde(default)]
+    pub sub_category: Option<String>,
     pub version: Option<String>,
     pub preview_url: Option<String>,
     pub homepage_url: Option<String>,
@@ -162,6 +217,7 @@ pub struct GameHealthStatus {
     pub sz_modlib_installed: bool,
     pub proton_launch_hint: Option<String>,
     pub warnings: Vec<String>,
+    pub launch_plan: ModdedLaunchPlan,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,6 +311,10 @@ pub struct GameBananaModSummary {
     pub author: String,
     pub author_avatar: Option<String>,
     pub category: String,
+    pub root_category: Option<String>,
+    pub sub_category: Option<String>,
+    pub category_id: Option<u64>,
+    pub root_category_id: Option<u64>,
     pub category_icon: Option<String>,
     pub preview_image: Option<String>,
     pub screenshots: Vec<String>,
@@ -282,9 +342,12 @@ pub struct GameBananaFeedResponse {
 #[serde(rename_all = "camelCase")]
 pub struct GameBananaCategory {
     pub id: u64,
+    pub parent_id: u64,
     pub name: String,
     pub item_count: u64,
+    pub child_count: u64,
     pub icon_url: Option<String>,
+    pub profile_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

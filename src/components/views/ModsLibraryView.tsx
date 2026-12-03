@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Search,
@@ -18,10 +18,12 @@ import {
   X,
   GripVertical,
   Hammer,
-  Sparkles,
+  Tag,
+  ArrowUpDown,
+  Users,
 } from "lucide-react";
 import type { InstalledGame, ModConflict, ModItem } from "../../types";
-import { formatBytes, formatPriorityPrefix } from "../../lib/themes";
+import { formatBytes, formatPriorityPrefix, formatSlotIndex } from "../../lib/themes";
 
 interface ModsLibraryViewProps {
   activeGame: InstalledGame | null;
@@ -31,6 +33,11 @@ interface ModsLibraryViewProps {
   onToggleModPak: (modId: string, relativePath: string, enabled: boolean) => Promise<void>;
   onReorderMods: (orderedIds: string[]) => Promise<void>;
   onRenameMod: (modId: string, newName: string) => Promise<void>;
+  onUpdateModCategories: (
+    modId: string,
+    rootCategory: string | null,
+    subCategory: string | null,
+  ) => Promise<void>;
   onDeleteMod: (modId: string) => Promise<void>;
   onImportArchive: () => Promise<void>;
   onImportFolder: () => Promise<void>;
@@ -38,6 +45,18 @@ interface ModsLibraryViewProps {
   onDeploy: () => Promise<void>;
   isDeploying: boolean;
 }
+
+const COMMON_ROOT_CATEGORIES = [
+  "Skins",
+  "GUIs",
+  "UI",
+  "Music / Audio",
+  "Stages",
+  "Gameplay",
+  "Effects",
+  "Voices",
+  "Other/Misc",
+];
 
 export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   activeGame,
@@ -47,6 +66,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   onToggleModPak,
   onReorderMods,
   onRenameMod,
+  onUpdateModCategories,
   onDeleteMod,
   onImportArchive,
   onImportFolder,
@@ -55,56 +75,125 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   isDeploying,
 }) => {
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "enabled" | "disabled" | "conflicts">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "enabled" | "disabled" | "conflicts">(
+    "all",
+  );
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [characterFilter, setCharacterFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"priority" | "name" | "category" | "size" | "recent">(
+    "priority",
+  );
+
   const [expandedModId, setExpandedModId] = useState<string | null>(null);
   const [editingModId, setEditingModId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  const [taggingModId, setTaggingModId] = useState<string | null>(null);
+  const [tagRoot, setTagRoot] = useState("");
+  const [tagSub, setTagSub] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [showConflictsPanel, setShowConflictsPanel] = useState(true);
+
+  const conflictingModIds = useMemo(() => {
+    const set = new Set<string>();
+    conflicts.forEach((c) => {
+      set.add(c.modAId);
+      set.add(c.modBId);
+    });
+    return set;
+  }, [conflicts]);
+
+  const availableRootCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of mods) {
+      const root =
+        m.rootCategory ||
+        (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
+      counts.set(root, (counts.get(root) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [mods]);
+
+  const availableCharacters = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of mods) {
+      if (categoryFilter !== "all") {
+        const root =
+          m.rootCategory ||
+          (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
+        if (root !== categoryFilter) continue;
+      }
+      if (m.subCategory) {
+        counts.set(m.subCategory, (counts.get(m.subCategory) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [mods, categoryFilter]);
 
   if (!activeGame) {
     return (
       <div className="h-full flex items-center justify-center p-8 text-sm text-[var(--text-muted)]">
-        Select or add a game first to manage its mods.
+        Select or add a game to manage mods
       </div>
     );
   }
 
-  const conflictingModIds = new Set<string>();
-  conflicts.forEach((c) => {
-    conflictingModIds.add(c.modAId);
-    conflictingModIds.add(c.modBId);
-  });
+  const prioritySortedMods = [...mods].sort((a, b) => a.priority - b.priority);
 
-  const sortedMods = [...mods].sort((a, b) => a.priority - b.priority);
-
-  // Map enabled mods to their exact Unverum deploy prefix (a, b, c...)
   const priorityPrefixMap = new Map<string, string>();
   let enabledIdx = 0;
-  for (const m of sortedMods) {
+  for (const m of prioritySortedMods) {
     if (m.enabled && m.paks.some((p) => p.enabled)) {
       priorityPrefixMap.set(m.id, formatPriorityPrefix(enabledIdx));
       enabledIdx++;
     }
   }
 
-  const filteredMods = sortedMods.filter((m) => {
-    if (filter === "enabled" && !m.enabled) return false;
-    if (filter === "disabled" && m.enabled) return false;
-    if (filter === "conflicts" && !conflictingModIds.has(m.id)) return false;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      return (
-        m.name.toLowerCase().includes(q) ||
-        (m.author && m.author.toLowerCase().includes(q)) ||
-        (m.category && m.category.toLowerCase().includes(q))
-      );
-    }
-    return true;
-  });
+  const filteredMods = prioritySortedMods
+    .filter((m) => {
+      if (statusFilter === "enabled" && !m.enabled) return false;
+      if (statusFilter === "disabled" && m.enabled) return false;
+      if (statusFilter === "conflicts" && !conflictingModIds.has(m.id)) return false;
+
+      if (categoryFilter !== "all") {
+        const root =
+          m.rootCategory ||
+          (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
+        if (root !== categoryFilter) return false;
+      }
+      if (characterFilter !== "all" && m.subCategory !== characterFilter) return false;
+
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        return (
+          m.name.toLowerCase().includes(q) ||
+          (m.author && m.author.toLowerCase().includes(q)) ||
+          (m.category && m.category.toLowerCase().includes(q)) ||
+          (m.rootCategory && m.rootCategory.toLowerCase().includes(q)) ||
+          (m.subCategory && m.subCategory.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      switch (sortBy) {
+        case "name":
+          return a.name.localeCompare(b.name);
+        case "category":
+          return (
+            (a.category || "zzz").localeCompare(b.category || "zzz") ||
+            a.name.localeCompare(b.name)
+          );
+        case "size":
+          return b.sizeBytes - a.sizeBytes;
+        case "recent":
+          return b.installedAt.localeCompare(a.installedAt);
+        default:
+          return a.priority - b.priority;
+      }
+    });
 
   const moveMod = async (modId: string, delta: -1 | 1) => {
-    const ids = sortedMods.map((m) => m.id);
+    const ids = prioritySortedMods.map((m) => m.id);
     const idx = ids.indexOf(modId);
     const target = idx + delta;
     if (idx === -1 || target < 0 || target >= ids.length) return;
@@ -117,7 +206,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
       setDraggedId(null);
       return;
     }
-    const ids = sortedMods.map((m) => m.id);
+    const ids = prioritySortedMods.map((m) => m.id);
     const fromIdx = ids.indexOf(draggedId);
     const toIdx = ids.indexOf(targetId);
     if (fromIdx === -1 || toIdx === -1) {
@@ -137,111 +226,206 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
     setEditingModId(null);
   };
 
-  const canReorder = filter === "all" && search.trim() === "";
+  const commitTagging = async (modId: string) => {
+    await onUpdateModCategories(modId, tagRoot.trim() || null, tagSub.trim() || null);
+    setTaggingModId(null);
+  };
+
+  const canReorder =
+    sortBy === "priority" &&
+    statusFilter === "all" &&
+    categoryFilter === "all" &&
+    characterFilter === "all" &&
+    search.trim() === "";
 
   return (
-    <div className="p-6 space-y-5 max-w-6xl mx-auto">
+    <div className="p-6 space-y-4 max-w-6xl mx-auto view-enter">
       {/* Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-1 max-w-md">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search installed mods, authors, categories..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
-            />
-          </div>
+        <div className="relative flex-1 max-w-sm">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+            strokeWidth={1.5}
+          />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search mods"
+            className="w-full h-9 pl-9 pr-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+          />
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={onImportArchive}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white shadow-[0_2px_12px_-2px_var(--accent-glow)] cursor-pointer"
+            className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Import Archive / PAK</span>
+            <Plus className="w-4 h-4" strokeWidth={1.5} />
+            <span>Import archive</span>
           </button>
           <button
             onClick={onImportFolder}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+            className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
           >
-            <FolderPlus className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-            <span>Import Folder</span>
+            <FolderPlus className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <span>Import folder</span>
           </button>
           <button
             onClick={onDeploy}
             disabled={isDeploying}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--accent-primary)]/25 border border-[var(--accent-primary)]/30 text-xs font-semibold text-[var(--accent-primary)] cursor-pointer disabled:opacity-50"
+            className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer disabled:opacity-50"
           >
-            <Hammer className="w-3.5 h-3.5" />
-            <span>{isDeploying ? "Building..." : "Deploy to ~mods"}</span>
+            <Hammer className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <span>{isDeploying ? "Building" : "Deploy"}</span>
           </button>
         </div>
       </div>
 
-      {/* Filter Pills + Tip */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5">
-          {(
-            [
-              ["all", `All (${mods.length})`],
-              ["enabled", `Enabled (${mods.filter((m) => m.enabled).length})`],
-              ["disabled", `Disabled (${mods.filter((m) => !m.enabled).length})`],
-              ["conflicts", `Conflicts (${conflictingModIds.size})`],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              onClick={() => setFilter(key)}
-              className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                filter === key
-                  ? "bg-[var(--accent-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/30"
-                  : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+      {/* Filter & Sort Bar */}
+      <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 space-y-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-1 flex-wrap tabular-nums">
+            {(
+              [
+                ["all", `All (${mods.length})`],
+                ["enabled", `Enabled (${mods.filter((m) => m.enabled).length})`],
+                ["disabled", `Disabled (${mods.filter((m) => !m.enabled).length})`],
+                ["conflicts", `Conflicts (${conflictingModIds.size})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setStatusFilter(key)}
+                className={`h-8 px-3 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                  statusFilter === key
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-base)] border border-transparent"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {availableCharacters.length > 0 && (
+              <div className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-center gap-2">
+                <Users className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+                <select
+                  value={characterFilter}
+                  onChange={(e) => setCharacterFilter(e.target.value)}
+                  className="bg-transparent text-xs text-[var(--text-primary)] focus:outline-none cursor-pointer"
+                >
+                  <option value="all" className="bg-[var(--bg-surface)]">
+                    All characters
+                  </option>
+                  {availableCharacters.map(([name, cnt]) => (
+                    <option key={name} value={name} className="bg-[var(--bg-surface)]">
+                      {name} ({cnt})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-center gap-2">
+              <ArrowUpDown className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="bg-transparent text-xs text-[var(--text-primary)] focus:outline-none cursor-pointer"
+              >
+                <option value="priority" className="bg-[var(--bg-surface)]">
+                  Load order
+                </option>
+                <option value="category" className="bg-[var(--bg-surface)]">
+                  Category
+                </option>
+                <option value="name" className="bg-[var(--bg-surface)]">
+                  Name
+                </option>
+                <option value="size" className="bg-[var(--bg-surface)]">
+                  Size
+                </option>
+                <option value="recent" className="bg-[var(--bg-surface)]">
+                  Recently added
+                </option>
+              </select>
+            </div>
+          </div>
         </div>
 
-        <span className="text-[11px] text-[var(--text-muted)]">
-          Drag rows to change load order • Drop .zip/.7z/.rar/.pak files anywhere to import
-        </span>
+        {availableRootCategories.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-2.5 border-t border-[var(--border-subtle)] tabular-nums">
+            <span className="text-xs text-[var(--text-muted)] mr-1">Type</span>
+            <button
+              onClick={() => {
+                setCategoryFilter("all");
+                setCharacterFilter("all");
+              }}
+              className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer transition-colors duration-150 ${
+                categoryFilter === "all"
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent"
+              }`}
+            >
+              All
+            </button>
+            {availableRootCategories.map(([cat, count]) => (
+              <button
+                key={cat}
+                onClick={() => {
+                  setCategoryFilter(cat);
+                  setCharacterFilter("all");
+                }}
+                className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer transition-colors duration-150 ${
+                  categoryFilter === cat
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent"
+                }`}
+              >
+                {cat} ({count})
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Conflicts Banner */}
       {conflicts.length > 0 && (
-        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 overflow-hidden">
+        <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--warning)]/30 overflow-hidden">
           <button
             onClick={() => setShowConflictsPanel((v) => !v)}
-            className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-amber-300 cursor-pointer"
+            className="w-full h-10 px-4 flex items-center justify-between text-xs font-medium text-[var(--warning)] cursor-pointer"
           >
-            <span className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="flex items-center gap-2 tabular-nums">
+              <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={1.5} />
               <span>
-                {conflicts.length} potential file conflict{conflicts.length > 1 ? "s" : ""} detected among enabled mods
+                {conflicts.length} file conflict{conflicts.length > 1 ? "s" : ""} across enabled mods
               </span>
             </span>
-            {showConflictsPanel ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            {showConflictsPanel ? (
+              <ChevronDown className="w-4 h-4" strokeWidth={1.5} />
+            ) : (
+              <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+            )}
           </button>
           {showConflictsPanel && (
-            <div className="px-4 pb-3 space-y-1.5 border-t border-amber-500/20 pt-2.5">
+            <div className="px-4 pb-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
               {conflicts.map((c, idx) => (
                 <div
                   key={idx}
-                  className="text-xs text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-1 bg-black/20 px-3 py-2 rounded-lg"
+                  className="text-xs text-[var(--text-secondary)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[var(--bg-base)] px-3 py-2 rounded-lg border border-[var(--border-subtle)]"
                 >
                   <div>
-                    <span className="font-semibold text-white">{c.modAName}</span>
-                    <span className="text-amber-400 mx-1.5">vs</span>
-                    <span className="font-semibold text-white">{c.modBName}</span>
+                    <span className="font-medium text-[var(--text-primary)]">{c.modAName}</span>
+                    <span className="text-[var(--text-muted)] mx-2">vs</span>
+                    <span className="font-medium text-[var(--text-primary)]">{c.modBName}</span>
                   </div>
-                  <div className="text-[11px] font-mono text-amber-300/90 truncate">
+                  <div className="text-xs font-mono text-[var(--text-muted)] truncate">
                     {c.conflictingFiles.slice(0, 3).join(", ")}
-                    {c.conflictingFiles.length > 3 ? ` +${c.conflictingFiles.length - 3} more` : ""}
+                    {c.conflictingFiles.length > 3 ? ` +${c.conflictingFiles.length - 3}` : ""}
                   </div>
                 </div>
               ))}
@@ -252,15 +436,15 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
 
       {/* Mods List */}
       {filteredMods.length === 0 ? (
-        <div className="rounded-2xl bg-[var(--bg-surface)] border border-dashed border-[var(--border-strong)] p-12 text-center space-y-3">
-          <Sparkles className="w-10 h-10 mx-auto text-[var(--accent-primary)] opacity-60" />
-          <div className="text-sm font-bold text-[var(--text-primary)]">
-            {mods.length === 0 ? "Your mod library is empty" : "No mods match your filter"}
+        <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-12 text-center space-y-2">
+          <Package className="w-6 h-6 mx-auto text-[var(--text-muted)]" strokeWidth={1.5} />
+          <div className="text-sm font-medium text-[var(--text-primary)]">
+            {mods.length === 0 ? "No mods installed" : "No mods match your filters"}
           </div>
           <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
             {mods.length === 0
-              ? "Drag & drop .zip, .7z, .rar, or .pak files into this window, click Import Archive, or install mods directly from Browse Mods."
-              : "Try clearing your search query or switching filter tabs."}
+              ? "Drop .zip, .7z, .rar, or .pak files onto this window, import an archive, or install from Browse mods."
+              : "Clear your search or reset the type and character filters."}
           </p>
         </div>
       ) : (
@@ -268,6 +452,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
           {filteredMods.map((mod, idx) => {
             const hasConflict = conflictingModIds.has(mod.id);
             const isExpanded = expandedModId === mod.id;
+            const isTagging = taggingModId === mod.id;
             const prefix = priorityPrefixMap.get(mod.id);
 
             return (
@@ -279,49 +464,50 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                   if (canReorder) e.preventDefault();
                 }}
                 onDrop={() => handleDropOnRow(mod.id)}
-                className={`rounded-xl border transition-all ${
+                className={`rounded-xl border transition-colors duration-150 ${
                   draggedId === mod.id
-                    ? "opacity-40 border-[var(--accent-primary)]"
+                    ? "opacity-40 border-[var(--accent-indicator)]"
                     : mod.enabled
                       ? "bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                      : "bg-[var(--bg-surface)]/50 border-[var(--border-subtle)]/60 opacity-75 hover:opacity-100"
+                      : "bg-[var(--bg-surface)]/50 border-[var(--border-subtle)] opacity-75 hover:opacity-100"
                 }`}
               >
                 <div className="p-3 flex items-center gap-3">
-                  {/* Drag Handle + Load Order */}
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Signature Load-Order Slot Keycap */}
+                  <div className="flex items-center gap-2 shrink-0">
                     {canReorder && (
-                      <GripVertical className="w-4 h-4 text-[var(--text-muted)] cursor-grab active:cursor-grabbing" />
+                      <GripVertical
+                        className="w-4 h-4 text-[var(--text-muted)] cursor-grab active:cursor-grabbing"
+                        strokeWidth={1.5}
+                      />
                     )}
-                    <div className="w-9 text-center">
-                      <div className="text-[11px] font-bold text-[var(--text-secondary)]">
-                        #{idx + 1}
+                    <div
+                      title={prefix ? `Deploys to ~mods/${prefix}/` : "Disabled slot"}
+                      className="w-14 px-1.5 py-1 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-center font-mono text-xs tabular-nums leading-tight"
+                    >
+                      <div className="text-[var(--text-secondary)]">
+                        #{formatSlotIndex(mod.priority)}
                       </div>
-                      {prefix && (
-                        <div
-                          title={`Unverum ~mods priority folder: ~mods/${prefix}/`}
-                          className="text-[9px] font-mono text-[var(--accent-primary)]"
-                        >
-                          /{prefix}/
-                        </div>
-                      )}
+                      <div className="text-[var(--text-muted)]">
+                        {prefix ? `/${prefix}/` : "—"}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Enable Toggle Switch */}
+                  {/* Flat Toggle Switch */}
                   <button
                     role="switch"
                     aria-checked={mod.enabled}
                     onClick={() => onToggleMod(mod.id, !mod.enabled)}
-                    className={`w-10 h-5.5 rounded-full relative transition-colors shrink-0 cursor-pointer ${
+                    className={`w-9 h-5 rounded-full relative transition-colors duration-150 shrink-0 cursor-pointer ${
                       mod.enabled
-                        ? "bg-[var(--accent-primary)] shadow-[0_0_12px_var(--accent-glow)]"
+                        ? "bg-[var(--accent-primary)]"
                         : "bg-[var(--bg-elevated)] border border-[var(--border-strong)]"
                     }`}
                   >
                     <span
-                      className={`block w-4 h-4 rounded-full bg-white shadow transition-transform absolute top-0.5 ${
-                        mod.enabled ? "translate-x-5" : "translate-x-0.5"
+                      className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform duration-150 absolute top-0.5 ${
+                        mod.enabled ? "translate-x-[18px]" : "translate-x-0.5"
                       }`}
                     />
                   </button>
@@ -331,11 +517,11 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                     <img
                       src={mod.previewUrl}
                       alt={mod.name}
-                      className="w-16 h-10 object-cover rounded-lg border border-[var(--border-subtle)] shrink-0 bg-[var(--bg-base)]"
+                      className="w-16 h-10 object-cover rounded-md border border-[var(--border-subtle)] shrink-0 bg-[var(--bg-base)]"
                     />
                   ) : (
-                    <div className="w-16 h-10 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
-                      <Package className="w-4 h-4" />
+                    <div className="w-16 h-10 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                      <Package className="w-4 h-4" strokeWidth={1.5} />
                     </div>
                   )}
 
@@ -352,67 +538,75 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                             if (e.key === "Enter") commitRename(mod.id);
                             if (e.key === "Escape") setEditingModId(null);
                           }}
-                          className="px-2 py-1 rounded bg-[var(--bg-base)] border border-[var(--accent-primary)] text-xs text-[var(--text-primary)] focus:outline-none w-64"
+                          className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--accent-indicator)] text-xs text-[var(--text-primary)] focus:outline-none w-64"
                         />
                         <button
                           onClick={() => commitRename(mod.id)}
-                          className="p-1 text-emerald-400 hover:bg-emerald-500/15 rounded cursor-pointer"
+                          className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--success)] hover:bg-[var(--bg-elevated)] cursor-pointer"
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-4 h-4" strokeWidth={1.5} />
                         </button>
                         <button
                           onClick={() => setEditingModId(null)}
-                          className="p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] rounded cursor-pointer"
+                          className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-4 h-4" strokeWidth={1.5} />
                         </button>
                       </div>
                     ) : (
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                        <span className="text-sm font-medium text-[var(--text-primary)] truncate">
                           {mod.name}
                         </span>
                         {hasConflict && (
-                          <span
-                            title="Shares files with another enabled mod"
-                            className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 shrink-0"
-                          >
-                            <AlertTriangle className="w-3 h-3" /> Conflict
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--warning)]/15 text-[var(--warning)] text-xs font-medium shrink-0">
+                            Conflict
                           </span>
                         )}
                       </div>
                     )}
 
-                    <div className="flex items-center gap-2 mt-1 flex-wrap text-[11px] text-[var(--text-muted)]">
-                      {mod.author && <span>by {mod.author}</span>}
-                      {mod.category && (
-                        <span className="px-1.5 py-0.2 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
-                          {mod.category}
-                        </span>
+                    <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-[var(--text-muted)] tabular-nums">
+                      {mod.author && <span>{mod.author}</span>}
+                      {mod.rootCategory && (
+                        <button
+                          onClick={() => setCategoryFilter(mod.rootCategory!)}
+                          className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+                        >
+                          {mod.rootCategory}
+                        </button>
                       )}
-                      <span>{formatBytes(mod.sizeBytes)}</span>
-                      <span>•</span>
-                      <span>
-                        {mod.paks.filter((p) => p.enabled).length}/{mod.paks.length} pak(s)
+                      {mod.subCategory && (
+                        <button
+                          onClick={() => setCharacterFilter(mod.subCategory!)}
+                          className="px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+                        >
+                          {mod.subCategory}
+                        </button>
+                      )}
+                      <span className="font-mono">{formatBytes(mod.sizeBytes)}</span>
+                      <span>·</span>
+                      <span className="font-mono">
+                        {mod.paks.filter((p) => p.enabled).length}/{mod.paks.length} pak
                       </span>
                       {mod.paks.some((p) => p.hasUtoc) && (
-                        <span className="px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-300 font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] font-mono text-[var(--text-secondary)]">
                           UTOC
                         </span>
                       )}
                       {mod.hasSzModlib && (
-                        <span className="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-300 font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] font-mono text-[var(--text-secondary)]">
                           SZModLib
                         </span>
                       )}
                       {mod.hasUe4ss && (
-                        <span className="px-1.5 py-0.2 rounded bg-purple-500/15 text-purple-300 font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] font-mono text-[var(--text-secondary)]">
                           UE4SS
                         </span>
                       )}
                       {mod.hasAssetReplacements && (
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 font-semibold">
-                          Media/Audio
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] font-mono text-[var(--text-secondary)]">
+                          Media
                         </span>
                       )}
                     </div>
@@ -422,113 +616,171 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     {mod.paks.length > 0 && (
                       <button
-                        title="Configure individual PAK files"
+                        title="Configure pak files"
                         onClick={() => setExpandedModId(isExpanded ? null : mod.id)}
-                        className={`p-1.5 rounded-lg text-xs flex items-center gap-0.5 transition-colors cursor-pointer ${
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors duration-150 cursor-pointer ${
                           isExpanded
-                            ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
                         }`}
                       >
-                        {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                        {isExpanded ? (
+                          <ChevronDown className="w-4 h-4" strokeWidth={1.5} />
+                        ) : (
+                          <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+                        )}
                       </button>
                     )}
 
                     {canReorder && (
                       <>
                         <button
-                          title="Move higher priority"
+                          title="Move up"
                           disabled={idx === 0}
                           onClick={() => moveMod(mod.id, -1)}
-                          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 cursor-pointer"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 transition-colors duration-150 cursor-pointer"
                         >
-                          <ArrowUp className="w-3.5 h-3.5" />
+                          <ArrowUp className="w-4 h-4" strokeWidth={1.5} />
                         </button>
                         <button
-                          title="Move lower priority"
+                          title="Move down"
                           disabled={idx === filteredMods.length - 1}
                           onClick={() => moveMod(mod.id, 1)}
-                          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 cursor-pointer"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30 transition-colors duration-150 cursor-pointer"
                         >
-                          <ArrowDown className="w-3.5 h-3.5" />
+                          <ArrowDown className="w-4 h-4" strokeWidth={1.5} />
                         </button>
                       </>
                     )}
 
                     <button
-                      title="Rename mod"
+                      title="Edit category and character tag"
+                      onClick={() => {
+                        if (isTagging) {
+                          setTaggingModId(null);
+                        } else {
+                          setTaggingModId(mod.id);
+                          setTagRoot(mod.rootCategory || "");
+                          setTagSub(mod.subCategory || "");
+                        }
+                      }}
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                        isTagging
+                          ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+                      }`}
+                    >
+                      <Tag className="w-4 h-4" strokeWidth={1.5} />
+                    </button>
+
+                    <button
+                      title="Rename"
                       onClick={() => {
                         setEditingModId(mod.id);
                         setEditingName(mod.name);
                       }}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
+                      <Edit3 className="w-4 h-4" strokeWidth={1.5} />
                     </button>
 
                     <button
-                      title="Open mod folder"
+                      title="Open folder"
                       onClick={() => onOpenPath(mod.folderPath)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
                     >
-                      <FolderOpen className="w-3.5 h-3.5" />
+                      <FolderOpen className="w-4 h-4" strokeWidth={1.5} />
                     </button>
 
                     {mod.homepageUrl && (
                       <button
                         title="Open GameBanana page"
                         onClick={() => openUrl(mod.homepageUrl!)}
-                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
                       >
-                        <ExternalLink className="w-3.5 h-3.5" />
+                        <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
                       </button>
                     )}
 
                     <button
-                      title="Delete mod"
+                      title="Delete"
                       onClick={() => onDeleteMod(mod.id)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-red-500/10 cursor-pointer"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                     </button>
                   </div>
                 </div>
 
-                {/* Expandable PAK Selector (Unverum Configure Paks equivalent) */}
+                {/* Inline Tag Editor */}
+                {isTagging && (
+                  <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                    <div className="flex items-center gap-2 flex-1">
+                      <input
+                        type="text"
+                        list="common-root-cats"
+                        value={tagRoot}
+                        onChange={(e) => setTagRoot(e.target.value)}
+                        placeholder="Type (Skins, GUIs, Music)"
+                        className="flex-1 h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                      />
+                      <datalist id="common-root-cats">
+                        {COMMON_ROOT_CATEGORIES.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
+                      <input
+                        type="text"
+                        value={tagSub}
+                        onChange={(e) => setTagSub(e.target.value)}
+                        placeholder="Character or subcategory"
+                        className="flex-1 h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => commitTagging(mod.id)}
+                        className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white font-medium transition-colors duration-150 cursor-pointer"
+                      >
+                        Save tag
+                      </button>
+                      <button
+                        onClick={() => setTaggingModId(null)}
+                        className="h-8 px-2.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Expandable PAK Drawer */}
                 {isExpanded && mod.paks.length > 0 && (
-                  <div className="px-4 pb-3 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-base)]/40 rounded-b-xl space-y-1.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                      Included PAK Archives (toggle individual variants)
+                  <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] rounded-b-xl space-y-1.5">
+                    <div className="text-xs font-medium text-[var(--text-muted)] mb-1">
+                      Included pak files
                     </div>
                     {mod.paks.map((pak) => (
                       <label
                         key={pak.relativePath}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)]/50 cursor-pointer text-xs"
+                        className="h-8 px-2.5 rounded-md hover:bg-[var(--bg-surface)] flex items-center justify-between gap-2 cursor-pointer text-xs transition-colors duration-150"
                       >
-                        <span className="flex items-center gap-2 min-w-0">
+                        <span className="flex items-center gap-2.5 min-w-0">
                           <input
                             type="checkbox"
                             checked={pak.enabled}
                             onChange={(e) =>
                               onToggleModPak(mod.id, pak.relativePath, e.target.checked)
                             }
-                            className="accent-[var(--accent-primary)] rounded cursor-pointer"
+                            className="accent-[var(--accent-primary)] cursor-pointer"
                           />
-                          <span className="font-mono text-[11px] text-[var(--text-primary)] truncate">
+                          <span className="font-mono text-[var(--text-primary)] truncate">
                             {pak.relativePath}
                           </span>
                         </span>
-                        <span className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] shrink-0">
-                          {pak.hasUtoc && (
-                            <span className="px-1 py-0.2 rounded bg-sky-500/15 text-sky-300">
-                              +utoc/ucas
-                            </span>
-                          )}
-                          {pak.hasSig && (
-                            <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300">
-                              +sig
-                            </span>
-                          )}
+                        <span className="flex items-center gap-2 font-mono text-[var(--text-muted)] shrink-0 tabular-nums">
+                          {pak.hasUtoc && <span>+utoc</span>}
+                          {pak.hasSig && <span>+sig</span>}
                           <span>{formatBytes(pak.sizeBytes)}</span>
                         </span>
                       </label>

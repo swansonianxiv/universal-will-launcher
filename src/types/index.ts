@@ -1,4 +1,5 @@
 export type DeployMode = "copy" | "hardlink" | "symlink";
+export type LaunchMode = "auto" | "steamApplaunch" | "directProton" | "customCommand";
 export type GameSource = "steam" | "customDirectory" | "emulator";
 
 export type NavTab =
@@ -25,6 +26,8 @@ export interface GameDefinition {
   supportsUe4ss: boolean;
   hasEac: boolean;
   accentColor: string;
+  requiredModArgs: string[];
+  requiredDllOverrides: string[];
   protonLaunchHint: string | null;
   notes: string | null;
 }
@@ -44,6 +47,10 @@ export interface InstalledGame {
   steamAppId: string | null;
   gamebananaId: number | null;
   source: GameSource;
+  launchMode: LaunchMode;
+  forceModLaunchOptions: boolean;
+  requiredModArgs: string[];
+  requiredDllOverrides: string[];
   customLaunchCommand: string | null;
   launchArgs: string;
   usesSig: boolean;
@@ -54,6 +61,22 @@ export interface InstalledGame {
   protonLaunchHint: string | null;
   notes: string | null;
   lastDeployedAt: string | null;
+}
+
+export interface ModdedLaunchPlan {
+  gameId: string;
+  effectiveMode: string;
+  forcedArgs: string[];
+  detectedHookDlls: string[];
+  effectiveDllOverrides: string[];
+  wineDllOverridesEnv: string | null;
+  commandPreview: string;
+  steamLaunchOptionsLine: string;
+  detectedProtonName: string | null;
+  detectedProtonPath: string | null;
+  compatDataPath: string | null;
+  steamLocalconfigSynced: boolean;
+  reason: string;
 }
 
 export interface PakFileEntry {
@@ -76,6 +99,8 @@ export interface ModItem {
   author: string | null;
   description: string | null;
   category: string | null;
+  rootCategory: string | null;
+  subCategory: string | null;
   version: string | null;
   previewUrl: string | null;
   homepageUrl: string | null;
@@ -131,6 +156,7 @@ export interface GameHealthStatus {
   szModlibInstalled: boolean;
   protonLaunchHint: string | null;
   warnings: string[];
+  launchPlan: ModdedLaunchPlan;
 }
 
 export interface DeployResult {
@@ -205,6 +231,10 @@ export interface GameBananaModSummary {
   author: string;
   authorAvatar: string | null;
   category: string;
+  rootCategory: string | null;
+  subCategory: string | null;
+  categoryId: number | null;
+  rootCategoryId: number | null;
   categoryIcon: string | null;
   previewImage: string | null;
   screenshots: string[];
@@ -228,9 +258,12 @@ export interface GameBananaFeedResponse {
 
 export interface GameBananaCategory {
   id: number;
+  parentId: number;
   name: string;
   itemCount: number;
+  childCount: number;
   iconUrl: string | null;
+  profileUrl: string | null;
 }
 
 export interface DeepLinkInstallPayload {

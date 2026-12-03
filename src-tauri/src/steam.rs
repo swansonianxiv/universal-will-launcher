@@ -346,6 +346,16 @@ pub fn inspect_single_game_directory(
             steam_app_id: None,
             gamebanana_id: custom_gamebanana_id.or_else(|| def.as_ref().and_then(|d| d.gamebanana_id)),
             source: GameSource::CustomDirectory,
+            launch_mode: crate::models::LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: def
+                .as_ref()
+                .map(|d| d.required_mod_args.clone())
+                .unwrap_or_else(|| vec!["-fileopenlog".into()]),
+            required_dll_overrides: def
+                .as_ref()
+                .map(|d| d.required_dll_overrides.clone())
+                .unwrap_or_default(),
             custom_launch_command: None,
             launch_args: String::new(),
             uses_sig: true,

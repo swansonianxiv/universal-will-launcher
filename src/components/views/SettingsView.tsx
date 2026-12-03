@@ -1,19 +1,21 @@
 import React, { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Palette,
-  FolderSearch,
   Plus,
   Trash2,
   RefreshCw,
-  HardDrive,
-  Gamepad2,
   FolderOpen,
   Link2,
   Check,
   Save,
 } from "lucide-react";
-import type { AppSettings, DeployMode, InstalledGame, ProtocolStatus } from "../../types";
+import type {
+  AppSettings,
+  DeployMode,
+  InstalledGame,
+  LaunchMode,
+  ProtocolStatus,
+} from "../../types";
 import { THEMES } from "../../lib/themes";
 import { api } from "../../lib/tauri";
 
@@ -28,6 +30,10 @@ interface SettingsViewProps {
     customLaunchCommand: string | null;
     launchArgs: string;
     gamebananaId: number | null;
+    launchMode?: LaunchMode;
+    forceModLaunchOptions?: boolean;
+    requiredModArgs?: string[];
+    requiredDllOverrides?: string[];
   }) => Promise<void>;
   onRescanGames: () => Promise<void>;
   onRegisterProtocol: () => Promise<void>;
@@ -45,13 +51,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRegisterProtocol,
   onOpenPath,
 }) => {
+  const [launchMode, setLaunchMode] = useState<LaunchMode>(activeGame?.launchMode ?? "auto");
+  const [forceModOptions, setForceModOptions] = useState<boolean>(
+    activeGame?.forceModLaunchOptions ?? true,
+  );
+  const [requiredArgsText, setRequiredArgsText] = useState(
+    (activeGame?.requiredModArgs ?? []).join(" "),
+  );
+  const [requiredDllsText, setRequiredDllsText] = useState(
+    (activeGame?.requiredDllOverrides ?? []).join(", "),
+  );
   const [customLaunchCmd, setCustomLaunchCmd] = useState(activeGame?.customLaunchCommand ?? "");
   const [launchArgs, setLaunchArgs] = useState(activeGame?.launchArgs ?? "");
-  const [gbIdInput, setGbIdInput] = useState(activeGame?.gamebananaId ? String(activeGame.gamebananaId) : "");
+  const [gbIdInput, setGbIdInput] = useState(
+    activeGame?.gamebananaId ? String(activeGame.gamebananaId) : "",
+  );
   const [storageDir, setStorageDir] = useState("");
   const [savingGame, setSavingGame] = useState(false);
 
   useEffect(() => {
+    setLaunchMode(activeGame?.launchMode ?? "auto");
+    setForceModOptions(activeGame?.forceModLaunchOptions ?? true);
+    setRequiredArgsText((activeGame?.requiredModArgs ?? []).join(" "));
+    setRequiredDllsText((activeGame?.requiredDllOverrides ?? []).join(", "));
     setCustomLaunchCmd(activeGame?.customLaunchCommand ?? "");
     setLaunchArgs(activeGame?.launchArgs ?? "");
     setGbIdInput(activeGame?.gamebananaId ? String(activeGame.gamebananaId) : "");
@@ -65,7 +87,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const dir = await open({
       directory: true,
       multiple: false,
-      title: "Select Directory to Scan for Unreal Engine Games",
+      title: "Select directory to scan for Unreal Engine games",
     });
     if (typeof dir === "string" && !settings.customScanDirs.includes(dir)) {
       await onUpdateSettings({
@@ -89,11 +111,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSavingGame(true);
     try {
       const parsedGb = gbIdInput.trim() ? Number(gbIdInput.trim()) : null;
+      const reqArgs = requiredArgsText
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const reqDlls = requiredDllsText
+        .split(/[,\s;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
       await onUpdateGameSettings({
         gameId: activeGame.id,
         customLaunchCommand: customLaunchCmd.trim() || null,
         launchArgs: launchArgs.trim(),
         gamebananaId: parsedGb && !Number.isNaN(parsedGb) ? parsedGb : null,
+        launchMode,
+        forceModLaunchOptions: forceModOptions,
+        requiredModArgs: reqArgs,
+        requiredDllOverrides: reqDlls,
       });
     } finally {
       setSavingGame(false);
@@ -101,15 +136,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-4xl mx-auto">
-      {/* Themes Section */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Palette className="w-4 h-4 text-[var(--accent-primary)]" />
-          <h3 className="text-sm font-bold text-[var(--text-primary)]">
-            Appearance & Themes
-          </h3>
-        </div>
+    <div className="p-6 space-y-6 max-w-4xl mx-auto view-enter">
+      {/* Themes */}
+      <section className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
+        <h3 className="text-sm font-medium text-[var(--text-primary)]">
+          Appearance
+        </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {THEMES.map((t) => {
@@ -118,10 +150,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 key={t.id}
                 onClick={() => onUpdateSettings({ ...settings, theme: t.id })}
-                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                className={`p-4 rounded-lg border text-left transition-colors duration-150 cursor-pointer ${
                   active
-                    ? "bg-[var(--accent-soft)] border-[var(--accent-primary)]"
-                    : "bg-[var(--bg-base)]/60 border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+                    ? "bg-[var(--bg-elevated)] border-[var(--accent-indicator)]"
+                    : "bg-[var(--bg-base)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]/60"
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -129,17 +161,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {t.swatches.map((hex, i) => (
                       <span
                         key={i}
-                        className="w-4 h-4 rounded-full border border-white/15"
+                        className="w-3.5 h-3.5 rounded-sm border border-white/15"
                         style={{ backgroundColor: hex }}
                       />
                     ))}
                   </div>
-                  {active && <Check className="w-4 h-4 text-[var(--accent-primary)]" />}
+                  {active && (
+                    <Check className="w-4 h-4 text-[var(--accent-text)]" strokeWidth={1.5} />
+                  )}
                 </div>
-                <div className="text-xs font-bold text-[var(--text-primary)] mt-2.5">
+                <div className="text-sm font-medium text-[var(--text-primary)] mt-3">
                   {t.name}
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                <div className="text-xs text-[var(--text-muted)] mt-1 leading-snug">
                   {t.description}
                 </div>
               </button>
@@ -149,30 +183,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Steam & Custom Game Scan Directories */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
+      <section className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <FolderSearch className="w-4 h-4 text-[var(--accent-primary)]" />
-            <h3 className="text-sm font-bold text-[var(--text-primary)]">
-              Game Auto-Detection
-            </h3>
-          </div>
+          <h3 className="text-sm font-medium text-[var(--text-primary)]">
+            Game detection
+          </h3>
           <button
             onClick={onRescanGames}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-            <span>Rescan All</span>
+            <RefreshCw className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <span>Rescan</span>
           </button>
         </div>
 
         <div className="space-y-2">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-            Detected Steam Installations (Native & Flatpak)
+          <div className="text-xs text-[var(--text-muted)]">
+            Detected Steam libraries
           </div>
           {detectedSteamRoots.length === 0 ? (
             <div className="text-xs text-[var(--text-muted)] bg-[var(--bg-base)] px-3 py-2.5 rounded-lg border border-[var(--border-subtle)]">
-              No default Steam directory found. Add custom game folders below.
+              No default Steam directory found
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -190,37 +221,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="space-y-2 pt-2">
           <div className="flex items-center justify-between">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-              Additional Custom Scan Directories (Heroic, Lutris, Secondary Drives)
+            <div className="text-xs text-[var(--text-muted)]">
+              Custom scan directories
             </div>
             <button
               onClick={addScanDir}
-              className="flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+              className="flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Folder</span>
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
+              <span>Add folder</span>
             </button>
           </div>
 
           {settings.customScanDirs.length === 0 ? (
-            <div className="text-xs text-[var(--text-muted)] bg-[var(--bg-base)]/60 px-3 py-2.5 rounded-lg border border-dashed border-[var(--border-strong)]">
-              No custom scan folders added yet. Click "Add Folder" to automatically detect Unreal Engine games stored outside Steam.
+            <div className="text-xs text-[var(--text-muted)] bg-[var(--bg-base)] px-3 py-2.5 rounded-lg border border-[var(--border-subtle)]">
+              No custom directories added
             </div>
           ) : (
             <div className="space-y-1.5">
               {settings.customScanDirs.map((dir) => (
                 <div
                   key={dir}
-                  className="flex items-center justify-between gap-2 bg-[var(--bg-base)] px-3 py-2 rounded-lg border border-[var(--border-subtle)]"
+                  className="h-9 px-3 flex items-center justify-between gap-2 bg-[var(--bg-base)] rounded-lg border border-[var(--border-subtle)]"
                 >
                   <span className="text-xs font-mono text-[var(--text-primary)] truncate">
                     {dir}
                   </span>
                   <button
                     onClick={() => removeScanDir(dir)}
-                    className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                    className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors duration-150 cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                   </button>
                 </div>
               ))}
@@ -229,46 +260,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Deployment & General Behavior */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <HardDrive className="w-4 h-4 text-[var(--accent-primary)]" />
-          <h3 className="text-sm font-bold text-[var(--text-primary)]">
-            Deployment & General Preferences
-          </h3>
-        </div>
+      {/* Deployment & General Preferences */}
+      <section className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
+        <h3 className="text-sm font-medium text-[var(--text-primary)]">
+          Deployment
+        </h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {(
             [
-              ["copy", "Copy Files", "Safest across NTFS/ext4/btrfs drives & Proton"],
-              ["hardlink", "Hardlink", "Zero extra disk space on same filesystem (auto-fallback to copy)"],
-              ["symlink", "Symlink", "Fast symbolic links (supported by Proton & UE4/UE5)"],
+              ["copy", "Copy files", "Safest across NTFS, ext4, and btrfs drives"],
+              ["hardlink", "Hardlink", "Zero extra disk space on the same filesystem"],
+              ["symlink", "Symlink", "Fast symbolic links for Proton and UE4/UE5"],
             ] as [DeployMode, string, string][]
           ).map(([mode, title, desc]) => (
             <button
               key={mode}
               onClick={() => onUpdateSettings({ ...settings, deployMode: mode })}
-              className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+              className={`p-3.5 rounded-lg border text-left cursor-pointer transition-colors duration-150 ${
                 settings.deployMode === mode
-                  ? "bg-[var(--accent-soft)] border-[var(--accent-primary)]"
-                  : "bg-[var(--bg-base)]/60 border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+                  ? "bg-[var(--bg-elevated)] border-[var(--accent-indicator)]"
+                  : "bg-[var(--bg-base)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]/60"
               }`}
             >
-              <div className="text-xs font-bold text-[var(--text-primary)]">{title}</div>
-              <div className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">{desc}</div>
+              <div className="text-xs font-medium text-[var(--text-primary)]">{title}</div>
+              <div className="text-xs text-[var(--text-muted)] mt-1 leading-snug">{desc}</div>
             </button>
           ))}
         </div>
 
-        <div className="space-y-2.5 pt-1">
-          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--bg-base)]/60 border border-[var(--border-subtle)] cursor-pointer">
+        <div className="space-y-2">
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] cursor-pointer">
             <div>
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                Auto-deploy loadout on Launch Modded
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                Auto-deploy on modded launch
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                Rebuilds ~mods, .sig copies, and UE4SS/SZModLib files right before launching the game
+              <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                Rebuilds ~mods, .sig files, and UE4SS/SZModLib before starting the game
               </div>
             </div>
             <input
@@ -281,13 +309,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </label>
 
-          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--bg-base)]/60 border border-[var(--border-subtle)] cursor-pointer">
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] cursor-pointer">
             <div>
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                Show NSFW mods in GameBanana Browser
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                Show NSFW submissions in Browse mods
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                Hidden by default; toggle on to include mature submissions in Browse Mods
+              <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                Hidden by default in GameBanana search results
               </div>
             </div>
             <input
@@ -301,25 +329,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </label>
         </div>
 
-        <div className="flex items-center justify-between gap-3 pt-1 flex-wrap">
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)] flex-wrap">
           <div className="text-xs text-[var(--text-muted)] font-mono truncate">
-            Local Mods Storage: {storageDir || "~/.local/share/unverum-linux/mods"}
+            {storageDir || "~/.local/share/unverum-linux/mods"}
           </div>
           <div className="flex items-center gap-2">
             {storageDir && (
               <button
                 onClick={() => onOpenPath(storageDir)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
               >
-                <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                <span>Open Storage</span>
+                <FolderOpen className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+                <span>Open storage</span>
               </button>
             )}
             <button
               onClick={onRegisterProtocol}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent-primary)]/25 border border-[var(--accent-primary)]/30 text-xs font-semibold text-[var(--accent-primary)] cursor-pointer"
+              className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
             >
-              <Link2 className="w-3.5 h-3.5" />
+              <Link2 className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
               <span>
                 {protocolStatus?.registered ? "Re-register unverum://" : "Register unverum://"}
               </span>
@@ -328,54 +356,117 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Per-Game Launch Options */}
+      {/* Per-Game Launch & Mod Enforcement */}
       {activeGame && (
-        <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
-          <div className="flex items-center gap-2">
-            <Gamepad2 className="w-4 h-4 text-[var(--accent-primary)]" />
-            <h3 className="text-sm font-bold text-[var(--text-primary)]">
-              Game Settings: {activeGame.name}
-            </h3>
-          </div>
+        <section className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
+          <h3 className="text-sm font-medium text-[var(--text-primary)]">
+            Game settings · {activeGame.name}
+          </h3>
 
-          <form onSubmit={handleSaveGameConfig} className="space-y-3">
+          <form onSubmit={handleSaveGameConfig} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  Modded launch mode
+                </label>
+                <select
+                  value={launchMode}
+                  onChange={(e) => setLaunchMode(e.target.value as LaunchMode)}
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                >
+                  <option value="auto" className="bg-[var(--bg-surface)]">
+                    Auto (Steam -applaunch or Direct Proton when needed)
+                  </option>
+                  <option value="steamApplaunch" className="bg-[var(--bg-surface)]">
+                    Steam -applaunch
+                  </option>
+                  <option value="directProton" className="bg-[var(--bg-surface)]">
+                    Direct Proton (forced env and args)
+                  </option>
+                  <option value="customCommand" className="bg-[var(--bg-surface)]">
+                    Custom command
+                  </option>
+                </select>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] cursor-pointer self-end h-9">
+                <span className="text-xs text-[var(--text-primary)] truncate">
+                  Force required mod flags and DLL overrides
+                </span>
+                <input
+                  type="checkbox"
+                  checked={forceModOptions}
+                  onChange={(e) => setForceModOptions(e.target.checked)}
+                  className="accent-[var(--accent-primary)] w-4 h-4 cursor-pointer shrink-0"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  Forced modded arguments
+                </label>
+                <input
+                  type="text"
+                  value={requiredArgsText}
+                  onChange={(e) => setRequiredArgsText(e.target.value)}
+                  placeholder="-fileopenlog"
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  Forced DLL overrides
+                </label>
+                <input
+                  type="text"
+                  value={requiredDllsText}
+                  onChange={(e) => setRequiredDllsText(e.target.value)}
+                  placeholder="dwmapi, dsound, xapofx1_5"
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                />
+              </div>
+            </div>
+
             <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                Custom Launch Command (Optional — overrides Steam URI)
+              <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                Custom launch command
               </label>
               <input
                 type="text"
                 value={customLaunchCmd}
                 onChange={(e) => setCustomLaunchCmd(e.target.value)}
-                placeholder='e.g. lutris lutris:rungame/game-slug  or  umu-run "/path/to/game.exe"'
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                placeholder='umu-run "/path/to/game.exe"'
+                className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                  Extra Launch Arguments (Steam)
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  Extra launch arguments
                 </label>
                 <input
                   type="text"
                   value={launchArgs}
                   onChange={(e) => setLaunchArgs(e.target.value)}
-                  placeholder="e.g. -fileopenlog"
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                  placeholder="-dx11"
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                  GameBanana Game ID
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  GameBanana game ID
                 </label>
                 <input
                   type="text"
                   value={gbIdInput}
                   onChange={(e) => setGbIdInput(e.target.value)}
-                  placeholder="e.g. 21179"
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                  placeholder="21179"
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
                 />
               </div>
             </div>
@@ -384,10 +475,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="submit"
                 disabled={savingGame}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer disabled:opacity-50"
               >
-                <Save className="w-3.5 h-3.5" />
-                <span>{savingGame ? "Saving..." : "Save Game Settings"}</span>
+                <Save className="w-4 h-4" strokeWidth={1.5} />
+                <span>{savingGame ? "Saving" : "Save changes"}</span>
               </button>
             </div>
           </form>

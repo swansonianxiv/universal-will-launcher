@@ -1,13 +1,5 @@
 import React, { useState } from "react";
-import {
-  Layers,
-  Plus,
-  Check,
-  Trash2,
-  Edit3,
-  Copy,
-  X,
-} from "lucide-react";
+import { Plus, Check, Trash2, Edit3, Copy, X } from "lucide-react";
 import type { InstalledGame, ModProfile } from "../../types";
 
 interface ProfilesViewProps {
@@ -40,7 +32,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   if (!activeGame) {
     return (
       <div className="h-full flex items-center justify-center p-8 text-sm text-[var(--text-muted)]">
-        Select or add a game first to manage mod profiles.
+        Select or add a game to manage profiles
       </div>
     );
   }
@@ -62,48 +54,48 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-5xl mx-auto">
+    <div className="p-6 space-y-6 max-w-5xl mx-auto view-enter">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h2 className="text-base font-bold text-[var(--text-primary)]">
-            Mod Profiles for {activeGame.name}
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
+            Loadouts · {activeGame.name}
           </h2>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
-            Save separate loadouts (e.g. Online-Safe Cosmetics, Offline Overhauls, Tournament) and switch in one click.
+            Keep separate mod configurations such as online-safe cosmetics and offline packs
           </p>
         </div>
 
         <button
           onClick={() => setCreating((v) => !v)}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white shadow-[0_4px_14px_-2px_var(--accent-glow)] cursor-pointer"
+          className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          <span>New Profile</span>
+          <Plus className="w-4 h-4" strokeWidth={1.5} />
+          <span>New profile</span>
         </button>
       </div>
 
       {creating && (
         <form
           onSubmit={handleCreate}
-          className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--accent-primary)]/40 space-y-4"
+          className="p-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] space-y-4"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-[var(--text-primary)]">
-              Create New Profile
+            <h3 className="text-sm font-medium text-[var(--text-primary)]">
+              Create profile
             </h3>
             <button
               type="button"
               onClick={() => setCreating(false)}
-              className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                Profile Name
+              <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                Name
               </label>
               <input
                 type="text"
@@ -111,20 +103,20 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Online Safe, Tournament, Chaos Pack"
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                placeholder="Online safe"
+                className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
-                Description (Optional)
+              <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                Description
               </label>
               <input
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Cosmetic skins and music only"
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                placeholder="Optional note"
+                className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
               />
             </div>
           </div>
@@ -136,22 +128,22 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               onChange={(e) => setCopyCurrent(e.target.checked)}
               className="accent-[var(--accent-primary)] cursor-pointer"
             />
-            <span>Clone currently enabled mods and load order into this profile</span>
+            <span>Clone currently enabled mods and load order</span>
           </label>
 
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setCreating(false)}
-              className="px-3.5 py-2 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="h-8 px-3 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white cursor-pointer"
+              className="h-8 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-medium text-white transition-colors duration-150 cursor-pointer"
             >
-              Create & Activate
+              Create
             </button>
           </div>
         </form>
@@ -166,9 +158,9 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           return (
             <div
               key={profile.id}
-              className={`p-5 rounded-2xl border transition-all flex flex-col justify-between gap-4 ${
+              className={`p-5 rounded-xl border transition-colors duration-150 flex flex-col justify-between gap-4 ${
                 isActive
-                  ? "bg-[var(--accent-soft)] border-[var(--accent-primary)]/50 shadow-[0_6px_24px_-12px_var(--accent-glow)]"
+                  ? "bg-[var(--bg-elevated)] border-[var(--accent-indicator)]"
                   : "bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
               }`}
             >
@@ -178,60 +170,50 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                     type="text"
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-base)] border border-[var(--accent-primary)] text-xs text-[var(--text-primary)] focus:outline-none"
+                    className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--accent-indicator)] text-xs text-[var(--text-primary)] focus:outline-none"
                   />
                   <input
                     type="text"
                     value={editDesc}
                     onChange={(e) => setEditDesc(e.target.value)}
                     placeholder="Description"
-                    className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none"
+                    className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none"
                   />
-                  <div className="flex justify-end gap-1.5">
+                  <div className="flex justify-end gap-2">
                     <button
                       onClick={() => setEditingId(null)}
-                      className="px-2.5 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       onClick={() => handleSaveEdit(profile.id)}
-                      className="px-3 py-1 rounded-lg bg-[var(--accent-primary)] text-xs font-bold text-white cursor-pointer"
+                      className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] text-xs font-medium text-white cursor-pointer"
                     >
                       Save
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                        isActive
-                          ? "bg-[var(--accent-primary)] text-white"
-                          : "bg-[var(--bg-elevated)] text-[var(--accent-primary)]"
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isActive ? "bg-[var(--accent-indicator)]" : "bg-[var(--border-strong)]"
                       }`}
-                    >
-                      <Layers className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-[var(--text-primary)] truncate">
-                          {profile.name}
-                        </h3>
-                        {isActive && (
-                          <span className="px-2 py-0.5 rounded-full bg-[var(--accent-primary)] text-[10px] font-bold text-white">
-                            Active
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-[var(--text-secondary)] mt-1">
-                        {profile.description || "Custom mod loadout"}
-                      </p>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-2">
-                        {enabledCount} active mod{enabledCount === 1 ? "" : "s"}
-                      </div>
-                    </div>
+                    />
+                    <h3 className="text-sm font-medium text-[var(--text-primary)] truncate">
+                      {profile.name}
+                    </h3>
+                    {isActive && (
+                      <span className="text-xs font-mono text-[var(--accent-text)]">Active</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {profile.description || "Custom mod loadout"}
+                  </p>
+                  <div className="text-xs font-mono tabular-nums text-[var(--text-muted)] pt-1">
+                    {enabledCount} active mod{enabledCount === 1 ? "" : "s"}
                   </div>
                 </div>
               )}
@@ -240,49 +222,43 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 {!isActive ? (
                   <button
                     onClick={() => onSwitchProfile(profile.id)}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white cursor-pointer"
+                    className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
                     <span>Activate</span>
                   </button>
                 ) : (
-                  <span className="text-[11px] font-medium text-[var(--accent-primary)]">
-                    Currently loaded
-                  </span>
+                  <span className="text-xs text-[var(--text-muted)]">Current loadout</span>
                 )}
 
                 <div className="flex items-center gap-1">
                   <button
-                    title="Duplicate profile"
+                    title="Duplicate"
                     onClick={() =>
-                      onCreateProfile(
-                        `${profile.name} Copy`,
-                        profile.description,
-                        true,
-                      )
+                      onCreateProfile(`${profile.name} copy`, profile.description, true)
                     }
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
                   >
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-4 h-4" strokeWidth={1.5} />
                   </button>
                   <button
-                    title="Rename profile"
+                    title="Edit"
                     onClick={() => {
                       setEditingId(profile.id);
                       setEditName(profile.name);
                       setEditDesc(profile.description);
                     }}
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
+                    <Edit3 className="w-4 h-4" strokeWidth={1.5} />
                   </button>
                   {profiles.length > 1 && (
                     <button
-                      title="Delete profile"
+                      title="Delete"
                       onClick={() => onDeleteProfile(profile.id)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-red-500/10 cursor-pointer"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                     </button>
                   )}
                 </div>

@@ -10,6 +10,7 @@ import type {
   GameBananaModSummary,
   GameHealthStatus,
   InstalledGame,
+  LaunchMode,
   ModConflict,
   ModItem,
   ModProfile,
@@ -31,9 +32,15 @@ export const api = {
     customLaunchCommand: string | null;
     launchArgs: string;
     gamebananaId: number | null;
+    launchMode?: LaunchMode;
+    forceModLaunchOptions?: boolean;
+    requiredModArgs?: string[];
+    requiredDllOverrides?: string[];
   }) => invoke<InstalledGame>("update_game_settings", params),
 
   getGameHealth: (gameId: string) => invoke<GameHealthStatus>("get_game_health", { gameId }),
+  syncSteamLaunchOptions: (gameId: string) =>
+    invoke<string>("sync_steam_launch_options_cmd", { gameId }),
   prepareDbfzEac: (gameId: string) => invoke<string>("prepare_dbfz_eac", { gameId }),
 
   importLocalMod: (params: {
@@ -49,6 +56,11 @@ export const api = {
     invoke<ModItem[]>("reorder_mods", { gameId, orderedModIds }),
   renameMod: (modId: string, newName: string) =>
     invoke<ModItem>("rename_mod", { modId, newName }),
+  updateModCategories: (
+    modId: string,
+    rootCategory: string | null,
+    subCategory: string | null,
+  ) => invoke<ModItem>("update_mod_categories", { modId, rootCategory, subCategory }),
   deleteMod: (modId: string) => invoke<string>("delete_mod", { modId }),
 
   getModConflicts: (gameId: string) => invoke<ModConflict[]>("get_mod_conflicts", { gameId }),
@@ -83,10 +95,19 @@ export const api = {
     perPage: number;
     search: string | null;
     categoryId: number | null;
+    subCategoryId: number | null;
     includeNsfw: boolean;
+    hideZerospark?: boolean;
+    hideColorz?: boolean;
   }) => invoke<GameBananaFeedResponse>("gb_fetch_feed", params),
   gbFetchCategories: (gamebananaId: number, modelType: string) =>
     invoke<GameBananaCategory[]>("gb_fetch_categories", { gamebananaId, modelType }),
+  gbFetchSubcategoryCounts: (modelType: string, parentCategoryId: number) =>
+    invoke<Record<string, number>>("gb_fetch_subcategory_counts", {
+      modelType,
+      parentCategoryId,
+    }),
+  gbClearCache: () => invoke<void>("gb_clear_cache"),
   gbFetchModDetails: (modelType: string, modId: number) =>
     invoke<GameBananaModSummary>("gb_fetch_mod_details", { modelType, modId }),
   gbDownloadAndInstall: (params: {

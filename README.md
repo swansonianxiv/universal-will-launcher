@@ -16,11 +16,13 @@ A native Linux mod manager for Unreal Engine 4 & 5 games inspired by [Unverum](h
   - Supports `SZModLib` (`.uplugin`), `ZeroSpark` (`JsonFiles.json`), `DBColorZ` (incremental `Color#.json` renaming), `UE4SS` / `LogicMods`, and Movies/Splash/Sound replacements with automatic `.bak` backup & vanilla restore.
   - Choose between **Copy**, **Hardlink**, or **Symlink** deployment modes.
 - **Built-in GameBanana Browser & 1-Click `unverum://` Links**
-  - Browse, search, filter by category/sort, inspect screenshots, and install directly from GameBanana.
+  - Full hierarchical Category & Character sorting (e.g., *Skins → Character*, *GUIs / UI*, *Stages*, *Gameplay*, *Music / Voices / Sounds*, *WiPs*) with searchable character pickers, cross-category Quick Character Jump, live item counts, combined Search + Category filtering, and Sparking! ZERO smart exclusion toggles (*Hide ZeroSpark JSON*, *Hide DBColorZ*).
+  - Local **My Mods** filtering & sorting by Type, Character/Subcategory, Load Order, Size, and inline custom tagging.
   - One-click XDG `.desktop` registration for `unverum://` links (AppImage-aware via `$APPIMAGE`).
-- **Seamless Linux Launch Helpers**
-  - **Launch Modded** (auto-deploys loadout) & **Launch Vanilla** (cleans `~mods` and restores backups) directly through `steam://rungameid/<appid>` or custom commands.
-  - One-click DBFZ offline EAC bypass binary preparation (`RED-Win64-Shipping-eac-nop-loaded.exe`) and copyable Steam Proton `WINEDLLOVERRIDES` hints.
+- **Forced Per-Game Modded Launch Helpers**
+  - **Launch Modded** automatically deploys your loadout and forces required launch flags & environments per game (e.g., `-fileopenlog` for *Granblue Fantasy Versus: Rising*, *Guilty Gear -Strive-*, *Sparking! ZERO*, *GBVS*, *DNF Duel*, *Scarlet Nexus* via `steam -applaunch`, and automatic **Direct Proton** launch with `WINEDLLOVERRIDES` when UE4SS/ASI/hook DLLs or DBFZ's EAC-bypass binary are detected).
+  - **Launch Vanilla** cleans `~mods`, restores `.bak` files, and launches cleanly without forced mod flags.
+  - Optional 1-click **Sync to Steam** button writes forced launch options safely into Steam's `localconfig.vdf` (with backup) so launching straight from Steam UI also works.
 
 ## Tech Stack
 

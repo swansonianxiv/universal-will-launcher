@@ -6,14 +6,29 @@ use crate::storage::downloads_dir;
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
+
+static CATEGORY_CACHE: OnceLock<Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>>> =
+    OnceLock::new();
+
+fn category_cache() -> &'static Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>> {
+    CATEGORY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn clear_category_cache() {
+    if let Ok(mut map) = category_cache().lock() {
+        map.clear();
+    }
+}
 
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("UnverumLinux/0.1.0 (+https://github.com/TekkaGB/Unverum)")
+        .user_agent("UnverumLinux/0.2.0 (+https://github.com/TekkaGB/Unverum)")
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Failed creating HTTP client: {}", e))
@@ -100,7 +115,8 @@ fn parse_mod_record(v: &Value, fallback_model: &str) -> Option<GameBananaModSumm
         return None;
     }
     let id = val_u64(v.get("_idRow"));
-    let model_type = val_opt_str(v.get("_sModelName")).unwrap_or_else(|| fallback_model.to_string());
+    let model_type =
+        val_opt_str(v.get("_sModelName")).unwrap_or_else(|| fallback_model.to_string());
     let profile_url = val_str(v.get("_sProfileUrl"));
     let description = val_str(v.get("_sDescription"));
     let text_html = val_opt_str(v.get("_sText"));
@@ -112,21 +128,30 @@ fn parse_mod_record(v: &Value, fallback_model: &str) -> Option<GameBananaModSumm
         .get("_aSubmitter")
         .and_then(|s| val_opt_str(s.get("_sAvatarUrl")));
 
-    let cat_name = v
-        .get("_aCategory")
+    let cat_obj = v.get("_aCategory");
+    let root_obj = v.get("_aRootCategory").or_else(|| v.get("_aSuperCategory"));
+
+    let cat_name = cat_obj
         .and_then(|c| val_opt_str(c.get("_sName")))
         .unwrap_or_else(|| "Mods".to_string());
-    let root_cat = v
-        .get("_aRootCategory")
-        .or_else(|| v.get("_aSuperCategory"))
-        .and_then(|c| val_opt_str(c.get("_sName")));
-    let category = match root_cat {
-        Some(r) if r != cat_name => format!("{} / {}", r, cat_name),
-        _ => cat_name,
+    let cat_id = cat_obj
+        .map(|c| val_u64(c.get("_idRow")))
+        .filter(|&x| x > 0);
+    let root_name = root_obj.and_then(|c| val_opt_str(c.get("_sName")));
+    let root_id = root_obj
+        .map(|c| val_u64(c.get("_idRow")))
+        .filter(|&x| x > 0);
+
+    let (category, root_category, sub_category) = match root_name {
+        Some(ref r) if !r.eq_ignore_ascii_case(&cat_name) => (
+            format!("{} / {}", r, cat_name),
+            Some(r.clone()),
+            Some(cat_name.clone()),
+        ),
+        _ => (cat_name.clone(), Some(cat_name.clone()), None),
     };
-    let category_icon = v
-        .get("_aCategory")
-        .and_then(|c| val_opt_str(c.get("_sIconUrl")));
+
+    let category_icon = cat_obj.and_then(|c| val_opt_str(c.get("_sIconUrl")));
 
     let (preview_image, screenshots) = parse_preview_media(v.get("_aPreviewMedia"));
     let files = parse_files(v.get("_aFiles"));
@@ -155,6 +180,10 @@ fn parse_mod_record(v: &Value, fallback_model: &str) -> Option<GameBananaModSumm
         author,
         author_avatar,
         category,
+        root_category,
+        sub_category,
+        category_id: cat_id,
+        root_category_id: root_id,
         category_icon,
         preview_image,
         screenshots,
@@ -170,6 +199,184 @@ fn parse_mod_record(v: &Value, fallback_model: &str) -> Option<GameBananaModSumm
     })
 }
 
+fn normalize_model(model_type: &str) -> &'static str {
+    match model_type {
+        "Wip" | "WiPs" => "Wip",
+        "Sound" | "Sounds" => "Sound",
+        _ => "Mod",
+    }
+}
+
+/// Fetch the FULL paginated category + subcategory (character / UI / music / stage) tree for a game,
+/// using Unverum's apiv4 Category/ByGame pagination + apiv11 item count enrichment, cached in memory.
+pub async fn fetch_categories(
+    gamebanana_id: u64,
+    model_type: &str,
+) -> Result<Vec<GameBananaCategory>, String> {
+    let model = normalize_model(model_type);
+    let cache_key = (gamebanana_id, model.to_string());
+
+    if let Ok(cache) = category_cache().lock() {
+        if let Some(existing) = cache.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+    }
+
+    let client = build_client()?;
+    let base_url = format!(
+        "https://gamebanana.com/apiv4/{}Category/ByGame?_aGameRowIds[]={}&_sRecordSchema=Custom&_csvProperties=_idRow,_sName,_sProfileUrl,_sIconUrl,_idParentCategoryRow&_nPerpage=50",
+        model, gamebanana_id
+    );
+
+    let first_resp = client
+        .get(&format!("{}&_nPage=1", base_url))
+        .send()
+        .await
+        .map_err(|e| format!("Failed fetching categories: {}", e))?;
+
+    if !first_resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+
+    let total_records = first_resp
+        .headers()
+        .get("x-gbapi-metadata_nrecordcount")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let total_pages = if total_records > 50 {
+        ((total_records as f64) / 50.0).ceil() as u32
+    } else {
+        1
+    };
+
+    let mut all_raw: Vec<Value> = first_resp
+        .json::<Value>()
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+
+    // Fetch remaining pages (capped at 10 pages = 500 categories to stay responsive)
+    for page in 2..=total_pages.min(10) {
+        if let Ok(resp) = client.get(&format!("{}&_nPage={}", base_url, page)).send().await {
+            if resp.status().is_success() {
+                if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                    all_raw.extend(items);
+                }
+            }
+        }
+    }
+
+    // Enrich root categories with exact _nItemCount and _nCategoryCount from apiv11
+    let mut v11_counts: HashMap<u64, (u64, u64)> = HashMap::new();
+    let v11_url = format!(
+        "https://gamebanana.com/apiv11/{}/Categories?_idGameRow={}&_sSort=a_to_z&_bShowEmpty=false",
+        model, gamebanana_id
+    );
+    if let Ok(resp) = client.get(&v11_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                for item in items {
+                    let id = val_u64(item.get("_idRow"));
+                    if id > 0 {
+                        v11_counts.insert(
+                            id,
+                            (
+                                val_u64(item.get("_nItemCount")),
+                                val_u64(item.get("_nCategoryCount")),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut parsed: Vec<GameBananaCategory> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for item in all_raw {
+        let id = val_u64(item.get("_idRow"));
+        let name = val_str(item.get("_sName"));
+        if id == 0 || name.is_empty() || !seen_ids.insert(id) {
+            continue;
+        }
+        let parent_id = val_u64(item.get("_idParentCategoryRow"));
+        let (item_count, child_count) = v11_counts.get(&id).copied().unwrap_or((0, 0));
+        parsed.push(GameBananaCategory {
+            id,
+            parent_id,
+            name,
+            item_count,
+            child_count,
+            icon_url: val_opt_str(item.get("_sIconUrl")),
+            profile_url: val_opt_str(item.get("_sProfileUrl")),
+        });
+    }
+
+    // Compute exact child counts from parent_id references
+    let mut children_per_parent: HashMap<u64, u64> = HashMap::new();
+    for c in &parsed {
+        if c.parent_id > 0 {
+            *children_per_parent.entry(c.parent_id).or_insert(0) += 1;
+        }
+    }
+    for c in &mut parsed {
+        if let Some(&cnt) = children_per_parent.get(&c.id) {
+            c.child_count = c.child_count.max(cnt);
+        }
+    }
+
+    // Sort roots by item_count desc then name, children alphabetically A-Z
+    parsed.sort_by(|a, b| {
+        if a.parent_id == 0 && b.parent_id == 0 {
+            b.item_count
+                .cmp(&a.item_count)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        } else {
+            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+        }
+    });
+
+    if let Ok(mut cache) = category_cache().lock() {
+        cache.insert(cache_key, parsed.clone());
+    }
+
+    Ok(parsed)
+}
+
+/// Fetch live item counts for all subcategories under a given parent category via apiv11
+/// (e.g., all 35 Guilty Gear -Strive- characters under `Skins` with exact mod counts).
+pub async fn fetch_subcategory_counts(
+    model_type: &str,
+    parent_category_id: u64,
+) -> Result<HashMap<u64, u64>, String> {
+    let model = normalize_model(model_type);
+    let client = build_client()?;
+    let url = format!(
+        "https://gamebanana.com/apiv11/{}/Categories?_idCategoryRow={}&_sSort=a_to_z&_bShowEmpty=false",
+        model, parent_category_id
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed fetching subcategory counts: {}", e))?;
+    if !resp.status().is_success() {
+        return Ok(HashMap::new());
+    }
+    let mut counts = HashMap::new();
+    if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+        for item in items {
+            let id = val_u64(item.get("_idRow"));
+            if id > 0 {
+                counts.insert(id, val_u64(item.get("_nItemCount")));
+            }
+        }
+    }
+    Ok(counts)
+}
+
 pub async fn fetch_feed(
     gamebanana_id: u64,
     model_type: &str,
@@ -178,37 +385,56 @@ pub async fn fetch_feed(
     per_page: u32,
     search: Option<&str>,
     category_id: Option<u64>,
+    sub_category_id: Option<u64>,
     include_nsfw: bool,
+    hide_zerospark: bool,
+    hide_colorz: bool,
 ) -> Result<GameBananaFeedResponse, String> {
     let client = build_client()?;
-    let model = match model_type {
-        "Wip" | "WiPs" => "Wip",
-        "Sound" | "Sounds" => "Sound",
-        _ => "Mod",
-    };
+    let model = normalize_model(model_type);
+    let effective_cat_id = sub_category_id.or(category_id);
+    let search_trimmed = search.map(|s| s.trim()).filter(|s| !s.is_empty());
 
     let props = "_idRow,_sName,_sModelName,_sProfileUrl,_aSubmitter,_tsDateUpdated,_tsDateAdded,_aPreviewMedia,_sText,_sDescription,_aCategory,_aRootCategory,_aGame,_nViewCount,_nLikeCount,_nDownloadCount,_aFiles,_bIsNsfw";
 
+    // When both search + category are active, request a broader page from ByName and filter cleanly
+    let fetch_per_page = if search_trimmed.is_some() && effective_cat_id.is_some() {
+        50
+    } else {
+        per_page.clamp(10, 50)
+    };
+
     let mut url = format!("https://gamebanana.com/apiv6/{}/", model);
-    if let Some(q) = search.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    if let Some(q) = search_trimmed {
         let encoded = urlencoding::encode(q);
-        url.push_str(&format!("ByName?_sName=*{}*&_idGameRow={}&", encoded, gamebanana_id));
-    } else if let Some(cat_id) = category_id {
-        url.push_str(&format!("ByCategory?_aCategoryRowIds[]={}&", cat_id));
+        url.push_str(&format!(
+            "ByName?_sName=*{}*&_idGameRow={}&",
+            encoded, gamebanana_id
+        ));
+    } else if let Some(cid) = effective_cat_id {
+        url.push_str(&format!("ByCategory?_aCategoryRowIds[]={}&", cid));
     } else {
         url.push_str(&format!("ByGame?_aGameRowIds[]={}&", gamebanana_id));
     }
 
-    url.push_str(&format!("_csvProperties={}&_nPerpage={}&_nPage={}", props, per_page, page.max(1)));
+    url.push_str(&format!(
+        "_csvProperties={}&_nPerpage={}&_nPage={}",
+        props,
+        fetch_per_page,
+        page.max(1)
+    ));
 
     if !include_nsfw {
         url.push_str("&_aArgs[]=_sbIsNsfw%20=%20false");
     }
 
     match sort {
-        "featured" => url.push_str("&_aArgs[]=_sbWasFeatured%20=%20true&_sOrderBy=_tsDateAdded,DESC"),
+        "featured" => {
+            url.push_str("&_aArgs[]=_sbWasFeatured%20=%20true&_sOrderBy=_tsDateAdded,DESC")
+        }
         "popular" => url.push_str("&_sOrderBy=_nDownloadCount,DESC"),
         "likes" => url.push_str("&_sOrderBy=_nLikeCount,DESC"),
+        "newest" => url.push_str("&_sOrderBy=_tsDateAdded,DESC"),
         _ => url.push_str("&_sOrderBy=_tsDateUpdated,DESC"),
     }
 
@@ -224,7 +450,7 @@ pub async fn fetch_feed(
 
     let total_records = resp
         .headers()
-        .get("X-GbApi-Metadata_nRecordCount")
+        .get("x-gbapi-metadata_nrecordcount")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
@@ -234,7 +460,7 @@ pub async fn fetch_feed(
         .await
         .map_err(|e| format!("Failed parsing GameBanana response: {}", e))?;
 
-    let records: Vec<GameBananaModSummary> = json
+    let mut records: Vec<GameBananaModSummary> = json
         .as_array()
         .map(|arr| {
             arr.iter()
@@ -243,9 +469,30 @@ pub async fn fetch_feed(
         })
         .unwrap_or_default();
 
+    // If user combined text search with a category/character filter, enforce category membership!
+    if search_trimmed.is_some() {
+        if let Some(target_cid) = effective_cat_id {
+            records.retain(|r| {
+                r.category_id == Some(target_cid) || r.root_category_id == Some(target_cid)
+            });
+        }
+    }
+
+    // Sparking! ZERO smart exclusion filters (matching TekkaGB/Unverum's FeedGenerator.cs)
+    if gamebanana_id == 21179 {
+        if hide_zerospark {
+            records.retain(|r| r.category_id != Some(33583));
+        }
+        if hide_colorz {
+            records.retain(|r| {
+                !(r.category_id == Some(32453) && r.name.to_lowercase().contains("colorz"))
+            });
+        }
+    }
+
     let total_pages = if total_records > 0 {
-        ((total_records as f64) / (per_page.max(1) as f64)).ceil() as u32
-    } else if records.len() >= per_page as usize {
+        ((total_records as f64) / (fetch_per_page.max(1) as f64)).ceil() as u32
+    } else if records.len() >= fetch_per_page as usize {
         page + 1
     } else {
         page.max(1)
@@ -257,53 +504,6 @@ pub async fn fetch_feed(
         total_pages: total_pages.max(1),
         total_records,
     })
-}
-
-pub async fn fetch_categories(
-    gamebanana_id: u64,
-    model_type: &str,
-) -> Result<Vec<GameBananaCategory>, String> {
-    let client = build_client()?;
-    let cat_model = match model_type {
-        "Wip" | "WiPs" => "WipCategory",
-        "Sound" | "Sounds" => "SoundCategory",
-        _ => "ModCategory",
-    };
-    let url = format!(
-        "https://gamebanana.com/apiv6/{}/ByGame?_aGameRowIds[]={}&_csvProperties=_idRow,_sName,_nItemCount,_sIconUrl,_idParentCategoryRow&_nPerpage=50&_sOrderBy=_nItemCount,DESC",
-        cat_model, gamebanana_id
-    );
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed fetching categories: {}", e))?;
-    if !resp.status().is_success() {
-        return Ok(Vec::new());
-    }
-    let json: Value = resp.json().await.unwrap_or(Value::Array(vec![]));
-    let mut cats: Vec<GameBananaCategory> = json
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let id = val_u64(item.get("_idRow"));
-                    let name = val_str(item.get("_sName"));
-                    if id == 0 || name.is_empty() {
-                        return None;
-                    }
-                    Some(GameBananaCategory {
-                        id,
-                        name,
-                        item_count: val_u64(item.get("_nItemCount")),
-                        icon_url: val_opt_str(item.get("_sIconUrl")),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    cats.truncate(24);
-    Ok(cats)
 }
 
 pub async fn fetch_mod_details(
@@ -428,7 +628,9 @@ pub async fn download_archive_with_progress(
             .map_err(|e| format!("Write error: {}", e))?;
         downloaded += bytes.len() as u64;
 
-        if downloaded.saturating_sub(last_emit) >= 65_536 || (total_bytes > 0 && downloaded >= total_bytes) {
+        if downloaded.saturating_sub(last_emit) >= 65_536
+            || (total_bytes > 0 && downloaded >= total_bytes)
+        {
             last_emit = downloaded;
             let _ = app.emit(
                 "download-progress",
@@ -456,7 +658,8 @@ mod tests {
 
     #[test]
     fn parses_standard_unverum_uri() {
-        let parsed = parse_unverum_uri("unverum:https://gamebanana.com/mmdl/1234567,Mod,543210").unwrap();
+        let parsed =
+            parse_unverum_uri("unverum:https://gamebanana.com/mmdl/1234567,Mod,543210").unwrap();
         assert_eq!(parsed.download_url, "https://gamebanana.com/mmdl/1234567");
         assert_eq!(parsed.model_type, "Mod");
         assert_eq!(parsed.mod_id, 543210);
@@ -465,11 +668,11 @@ mod tests {
 
     #[test]
     fn parses_double_slash_unverum_uri() {
-        let parsed = parse_unverum_uri("unverum://https://gamebanana.com/mmdl/9988,Wip,7766").unwrap();
+        let parsed =
+            parse_unverum_uri("unverum://https://gamebanana.com/mmdl/9988,Wip,7766").unwrap();
         assert_eq!(parsed.download_url, "https://gamebanana.com/mmdl/9988");
         assert_eq!(parsed.model_type, "Wip");
         assert_eq!(parsed.mod_id, 7766);
         assert_eq!(parsed.file_id, Some(9988));
     }
 }
-

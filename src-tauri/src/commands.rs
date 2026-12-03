@@ -1,14 +1,15 @@
 use crate::gamebanana;
-use crate::games::{builtin_game_catalog, find_definition_by_gamebanana_id};
+use crate::games::{builtin_game_catalog, find_definition_by_gamebanana_id, find_definition_by_id};
 use crate::launcher;
 use crate::models::{
     AppSettings, DeepLinkInstallPayload, DeployResult, DownloadTaskEvent, GameBananaCategory,
     GameBananaFeedResponse, GameBananaFile, GameBananaModSummary, GameDefinition,
-    GameHealthStatus, InstalledGame, ModConflict, ModItem, ModProfile, ProtocolStatus,
+    GameHealthStatus, InstalledGame, LaunchMode, ModConflict, ModItem, ModProfile, ProtocolStatus,
 };
 use crate::mods::{
     self, clean_deployed_mods, deploy_mods, detect_conflicts, extract_or_import_source,
-    inspect_mod_folder, unique_mod_destination, write_mod_metadata_json, UnverumModJson,
+    inspect_mod_folder, split_category_parts, unique_mod_destination, write_mod_metadata_json,
+    UnverumModJson,
 };
 use crate::steam;
 use crate::storage::{
@@ -17,6 +18,7 @@ use crate::storage::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -40,7 +42,6 @@ fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<Installed
             .iter_mut()
             .find(|g| g.id == sc.id || g.install_dir == sc.install_dir)
         {
-            // Refresh detected paths while preserving user customizations
             ex.paks_dir = sc.paks_dir;
             ex.mods_deploy_dir = sc.mods_deploy_dir;
             ex.content_dir = sc.content_dir;
@@ -56,10 +57,31 @@ fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<Installed
             if ex.gamebanana_id.is_none() {
                 ex.gamebanana_id = sc.gamebanana_id;
             }
+            if ex.required_mod_args.is_empty() && !sc.required_mod_args.is_empty() {
+                ex.required_mod_args = sc.required_mod_args;
+            }
+            if ex.required_dll_overrides.is_empty() && !sc.required_dll_overrides.is_empty() {
+                ex.required_dll_overrides = sc.required_dll_overrides;
+            }
+            if ex.proton_launch_hint.is_none() {
+                ex.proton_launch_hint = sc.proton_launch_hint;
+            }
         } else {
             existing.push(sc);
         }
     }
+
+    // Backfill required_mod_args on previously saved games that predate this upgrade
+    for g in existing.iter_mut() {
+        if g.required_mod_args.is_empty() {
+            if let Some(ref def_id) = g.definition_id {
+                if let Some(def) = find_definition_by_id(def_id) {
+                    g.required_mod_args = def.required_mod_args;
+                }
+            }
+        }
+    }
+
     existing.sort_by(|a, b| {
         let a_off = a.definition_id.is_some();
         let b_off = b.definition_id.is_some();
@@ -67,24 +89,33 @@ fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<Installed
     });
 }
 
+fn backfill_mod_categories(mods: &mut [ModItem]) {
+    for m in mods.iter_mut() {
+        if m.root_category.is_none() && m.category.is_some() {
+            let (combined, root, sub) = split_category_parts(m.category.as_deref(), None, None);
+            m.category = combined;
+            m.root_category = root;
+            m.sub_category = sub;
+        }
+    }
+}
+
 #[tauri::command]
 pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
     let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
 
-    // Always auto-scan Steam + custom scan dirs on startup so newly installed games appear instantly!
     let scanned = steam::scan_all_games(
         &data.settings.custom_steam_roots,
         &data.settings.custom_scan_dirs,
     );
     merge_scanned_games(&mut data.games, scanned);
+    backfill_mod_categories(&mut data.mods);
 
-    // Ensure every game has a default profile
     let game_ids: Vec<String> = data.games.iter().map(|g| g.id.clone()).collect();
     for gid in &game_ids {
         ensure_default_profile(&mut data, gid);
     }
 
-    // Select first detected game if none selected
     if data.settings.selected_game_id.is_none()
         || !data
             .games
@@ -163,7 +194,10 @@ pub fn add_custom_game(
 }
 
 #[tauri::command]
-pub fn remove_game(state: State<'_, AppState>, game_id: String) -> Result<Vec<InstalledGame>, String> {
+pub fn remove_game(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<Vec<InstalledGame>, String> {
     let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
     data.games.retain(|g| g.id != game_id);
     if data.settings.selected_game_id.as_deref() == Some(&game_id) {
@@ -180,6 +214,10 @@ pub fn update_game_settings(
     custom_launch_command: Option<String>,
     launch_args: String,
     gamebanana_id: Option<u64>,
+    launch_mode: Option<LaunchMode>,
+    force_mod_launch_options: Option<bool>,
+    required_mod_args: Option<Vec<String>>,
+    required_dll_overrides: Option<Vec<String>>,
 ) -> Result<InstalledGame, String> {
     let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
     let game = data
@@ -190,20 +228,60 @@ pub fn update_game_settings(
     game.custom_launch_command = custom_launch_command.filter(|s| !s.trim().is_empty());
     game.launch_args = launch_args;
     game.gamebanana_id = gamebanana_id;
+    if let Some(mode) = launch_mode {
+        game.launch_mode = mode;
+    }
+    if let Some(force) = force_mod_launch_options {
+        game.force_mod_launch_options = force;
+    }
+    if let Some(req_args) = required_mod_args {
+        game.required_mod_args = req_args
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    if let Some(req_dlls) = required_dll_overrides {
+        game.required_dll_overrides = req_dlls
+            .into_iter()
+            .map(|s| s.trim().trim_end_matches(".dll").to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
     let updated = game.clone();
     save_state_to_disk(&data)?;
     Ok(updated)
 }
 
 #[tauri::command]
-pub fn get_game_health(state: State<'_, AppState>, game_id: String) -> Result<GameHealthStatus, String> {
+pub fn get_game_health(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameHealthStatus, String> {
     let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
     let game = data
         .games
         .iter()
         .find(|g| g.id == game_id)
         .ok_or_else(|| "Game not found".to_string())?;
-    Ok(launcher::inspect_game_health(game))
+    Ok(launcher::inspect_game_health(
+        game,
+        &data.settings.custom_steam_roots,
+    ))
+}
+
+#[tauri::command]
+pub fn sync_steam_launch_options_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<String, String> {
+    let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let game = data
+        .games
+        .iter()
+        .find(|g| g.id == game_id)
+        .ok_or_else(|| "Game not found".to_string())?;
+    launcher::sync_steam_launch_options(game, &data.settings.custom_steam_roots)
 }
 
 #[tauri::command]
@@ -242,11 +320,7 @@ pub fn import_local_mod(
     extract_or_import_source(src, &dest_path)?;
 
     let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let next_priority = data
-        .mods
-        .iter()
-        .filter(|m| m.game_id == game_id)
-        .count();
+    let next_priority = data.mods.iter().filter(|m| m.game_id == game_id).count();
 
     let item = inspect_mod_folder(
         &game_id,
@@ -356,6 +430,44 @@ pub fn rename_mod(
 }
 
 #[tauri::command]
+pub fn update_mod_categories(
+    state: State<'_, AppState>,
+    mod_id: String,
+    root_category: Option<String>,
+    sub_category: Option<String>,
+) -> Result<ModItem, String> {
+    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let m = data
+        .mods
+        .iter_mut()
+        .find(|m| m.id == mod_id)
+        .ok_or_else(|| "Mod not found".to_string())?;
+    let (combined, root, sub) = split_category_parts(
+        None,
+        root_category.as_deref(),
+        sub_category.as_deref(),
+    );
+    m.category = combined.clone();
+    m.root_category = root.clone();
+    m.sub_category = sub.clone();
+
+    // Update mod.json on disk as well
+    let mod_json_path = Path::new(&m.folder_path).join("mod.json");
+    let mut disk_meta: UnverumModJson = fs::read_to_string(&mod_json_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    disk_meta.cat = combined;
+    disk_meta.root_cat = root;
+    disk_meta.sub_cat = sub;
+    write_mod_metadata_json(Path::new(&m.folder_path), &disk_meta);
+
+    let updated = m.clone();
+    save_state_to_disk(&data)?;
+    Ok(updated)
+}
+
+#[tauri::command]
 pub fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, String> {
     let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
     let pos = data
@@ -442,7 +554,7 @@ pub fn launch_game_cmd(
     game_id: String,
     modded: bool,
 ) -> Result<String, String> {
-    let (game, game_mods, mode, auto_deploy) = {
+    let (game, game_mods, mode, auto_deploy, steam_roots) = {
         let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
         let game = data
             .games
@@ -461,10 +573,11 @@ pub fn launch_game_cmd(
             game_mods,
             data.settings.deploy_mode.clone(),
             data.settings.auto_deploy_on_launch,
+            data.settings.custom_steam_roots.clone(),
         )
     };
 
-    let msg = launcher::launch_game(&game, &game_mods, &mode, modded, auto_deploy)?;
+    let msg = launcher::launch_game(&game, &game_mods, &mode, modded, auto_deploy, &steam_roots)?;
 
     if modded && auto_deploy {
         let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
@@ -541,9 +654,7 @@ pub fn switch_profile(
     profile_id: String,
 ) -> Result<Vec<ModItem>, String> {
     let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    // First save current profile snapshot
     sync_active_profile_from_mods(&mut data, &game_id);
-    // Apply target profile
     apply_profile_to_mods(&mut data, &game_id, &profile_id)?;
     save_state_to_disk(&data)?;
     let mut game_mods: Vec<ModItem> = data
@@ -614,7 +725,8 @@ pub fn update_settings(
 pub fn open_path_in_file_manager(path: String) -> Result<(), String> {
     let p = Path::new(&path);
     if !p.exists() {
-        fs::create_dir_all(p).map_err(|e| format!("Path does not exist and could not be created: {}", e))?;
+        fs::create_dir_all(p)
+            .map_err(|e| format!("Path does not exist and could not be created: {}", e))?;
     }
     Command::new("xdg-open")
         .arg(&path)
@@ -632,7 +744,10 @@ pub async fn gb_fetch_feed(
     per_page: u32,
     search: Option<String>,
     category_id: Option<u64>,
+    sub_category_id: Option<u64>,
     include_nsfw: bool,
+    hide_zerospark: Option<bool>,
+    hide_colorz: Option<bool>,
 ) -> Result<GameBananaFeedResponse, String> {
     gamebanana::fetch_feed(
         gamebanana_id,
@@ -642,7 +757,10 @@ pub async fn gb_fetch_feed(
         per_page,
         search.as_deref(),
         category_id,
+        sub_category_id,
         include_nsfw,
+        hide_zerospark.unwrap_or(false),
+        hide_colorz.unwrap_or(false),
     )
     .await
 }
@@ -653,6 +771,19 @@ pub async fn gb_fetch_categories(
     model_type: String,
 ) -> Result<Vec<GameBananaCategory>, String> {
     gamebanana::fetch_categories(gamebanana_id, &model_type).await
+}
+
+#[tauri::command]
+pub async fn gb_fetch_subcategory_counts(
+    model_type: String,
+    parent_category_id: u64,
+) -> Result<HashMap<u64, u64>, String> {
+    gamebanana::fetch_subcategory_counts(&model_type, parent_category_id).await
+}
+
+#[tauri::command]
+pub fn gb_clear_cache() {
+    gamebanana::clear_category_cache();
 }
 
 #[tauri::command]
@@ -749,6 +880,8 @@ pub async fn gb_download_and_install(
         preview: mod_summary.preview_image.clone(),
         homepage: Some(mod_summary.profile_url.clone()),
         cat: Some(mod_summary.category.clone()),
+        root_cat: mod_summary.root_category.clone(),
+        sub_cat: mod_summary.sub_category.clone(),
         version: None,
         gamebanana_mod_id: Some(mod_summary.id),
         gamebanana_model_type: Some(mod_summary.model_type.clone()),
@@ -851,6 +984,6 @@ pub fn get_protocol_status() -> ProtocolStatus {
 
 #[tauri::command]
 pub fn get_mods_storage_dir() -> String {
-    mods::sanitize_folder_name(""); // keep module used
+    mods::sanitize_folder_name("");
     crate::storage::mods_root_dir().to_string_lossy().to_string()
 }

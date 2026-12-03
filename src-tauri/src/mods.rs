@@ -20,9 +20,39 @@ pub struct UnverumModJson {
     pub preview: Option<String>,
     pub homepage: Option<String>,
     pub cat: Option<String>,
+    pub root_cat: Option<String>,
+    pub sub_cat: Option<String>,
     pub version: Option<String>,
     pub gamebanana_mod_id: Option<u64>,
     pub gamebanana_model_type: Option<String>,
+}
+
+pub fn split_category_parts(
+    cat: Option<&str>,
+    root_cat: Option<&str>,
+    sub_cat: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    if let Some(r) = root_cat.map(str::trim).filter(|s| !s.is_empty()) {
+        let s = sub_cat
+            .map(str::trim)
+            .filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case(r));
+        let combined = match s {
+            Some(sub) => format!("{} / {}", r, sub),
+            None => r.to_string(),
+        };
+        return (Some(combined), Some(r.to_string()), s.map(str::to_string));
+    }
+    if let Some(c) = cat.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((left, right)) = c.split_once('/') {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                return (Some(c.to_string()), Some(l.to_string()), Some(r.to_string()));
+            }
+        }
+        return (Some(c.to_string()), Some(c.to_string()), None);
+    }
+    (None, None, None)
 }
 
 pub fn sanitize_folder_name(name: &str) -> String {
@@ -292,6 +322,11 @@ pub fn inspect_mod_folder(
 
     let meta = override_meta.or(disk_meta).unwrap_or_default();
     let name = override_name.unwrap_or_else(|| folder_name.to_string());
+    let (category, root_category, sub_category) = split_category_parts(
+        meta.cat.as_deref(),
+        meta.root_cat.as_deref(),
+        meta.sub_cat.as_deref(),
+    );
 
     ModItem {
         id: format!("mod-{}", &uuid::Uuid::new_v4().to_string()[..10]),
@@ -303,7 +338,9 @@ pub fn inspect_mod_folder(
         priority,
         author: meta.submitter,
         description: meta.description.or(meta.filedescription),
-        category: meta.cat,
+        category,
+        root_category,
+        sub_category,
         version: meta.version,
         preview_url: meta.preview,
         homepage_url: meta.homepage,
@@ -943,7 +980,7 @@ pub fn deploy_mods(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::GameSource;
+    use crate::models::{GameSource, LaunchMode};
 
     #[test]
     fn deploys_paks_with_priority_sig_and_utoc_and_detects_conflicts() {
@@ -985,6 +1022,10 @@ mod tests {
             steam_app_id: Some("1384160".into()),
             gamebanana_id: Some(11534),
             source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
             custom_launch_command: None,
             launch_args: String::new(),
             uses_sig: true,
@@ -1010,6 +1051,19 @@ mod tests {
         clean_deployed_mods(&game).unwrap();
         assert!(!mods_deploy_dir.join("a").exists());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn splits_legacy_and_explicit_category_parts() {
+        let (c, r, s) = split_category_parts(Some("Skins / Bridget"), None, None);
+        assert_eq!(c.as_deref(), Some("Skins / Bridget"));
+        assert_eq!(r.as_deref(), Some("Skins"));
+        assert_eq!(s.as_deref(), Some("Bridget"));
+
+        let (c2, r2, s2) = split_category_parts(None, Some("GUIs"), Some("GUIs"));
+        assert_eq!(c2.as_deref(), Some("GUIs"));
+        assert_eq!(r2.as_deref(), Some("GUIs"));
+        assert_eq!(s2, None);
     }
 }
 

@@ -2,28 +2,22 @@ import React, { useState } from "react";
 import {
   FolderOpen,
   RefreshCw,
-  CheckCircle2,
-  AlertTriangle,
-  ShieldAlert,
   Copy,
   Check,
-  Package,
-  Layers,
-  HardDrive,
-  Sparkles,
-  Wrench,
   Store,
   Plus,
+  Gamepad2,
 } from "lucide-react";
 import type {
   GameHealthStatus,
   InstalledGame,
+  LaunchMode,
   ModConflict,
   ModItem,
   ModProfile,
   NavTab,
 } from "../../types";
-import { formatBytes } from "../../lib/themes";
+import { formatBytes, formatSlotIndex } from "../../lib/themes";
 
 interface DashboardViewProps {
   activeGame: InstalledGame | null;
@@ -36,6 +30,8 @@ interface DashboardViewProps {
   onOpenPath: (path: string) => void;
   onRescan: () => void;
   onPrepareDbfzEac: () => Promise<void>;
+  onSyncSteamLaunchOptions: () => Promise<void>;
+  onChangeLaunchMode: (mode: LaunchMode) => Promise<void>;
   onNavigate: (tab: NavTab) => void;
   onImportMod: () => void;
 }
@@ -51,41 +47,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenPath,
   onRescan,
   onPrepareDbfzEac,
+  onSyncSteamLaunchOptions,
+  onChangeLaunchMode,
   onNavigate,
   onImportMod,
 }) => {
-  const [copiedHint, setCopiedHint] = useState(false);
+  const [copiedOpts, setCopiedOpts] = useState(false);
   const [patchingEac, setPatchingEac] = useState(false);
+  const [syncingSteam, setSyncingSteam] = useState(false);
 
   if (!activeGame) {
     return (
-      <div className="h-full flex items-center justify-center p-8">
-        <div className="max-w-lg w-full rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-8 text-center space-y-5">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center">
-            <Sparkles className="w-8 h-8" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-[var(--text-primary)]">
-              Welcome to Unverum Linux
+      <div className="h-full flex items-center justify-center p-8 view-enter">
+        <div className="max-w-md w-full rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 space-y-5">
+          <div className="space-y-2">
+            <Gamepad2 className="w-5 h-5 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <h2 className="text-lg font-medium text-[var(--text-primary)]">
+              No Unreal Engine games detected
             </h2>
-            <p className="text-sm text-[var(--text-secondary)] mt-2 leading-relaxed">
-              No supported Steam Unreal Engine games were automatically found in your default Steam libraries yet. You can rescan or point directly to any game directory (Steam, Heroic, Lutris, or custom).
+            <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+              No supported Steam installs were found in your default Steam libraries. Rescan or point directly to a game directory from Steam, Heroic, or Lutris.
             </p>
           </div>
-          <div className="flex items-center justify-center gap-3 pt-1">
-            <button
-              onClick={onRescan}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4 text-[var(--accent-primary)]" />
-              <span>Rescan Steam</span>
-            </button>
+          <div className="flex items-center gap-2 pt-1">
             <button
               onClick={onOpenGameSelector}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white shadow-[0_4px_16px_var(--accent-glow)] cursor-pointer"
+              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Game Directory</span>
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
+              <span>Add game directory</span>
+            </button>
+            <button
+              onClick={onRescan}
+              className="h-9 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <span>Rescan Steam</span>
             </button>
           </div>
         </div>
@@ -96,15 +93,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const enabledMods = mods.filter((m) => m.enabled);
   const totalBytes = mods.reduce((acc, m) => acc + m.sizeBytes, 0);
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
+  const plan = health?.launchPlan ?? null;
 
-  const handleCopyHint = async () => {
-    if (!activeGame.protonLaunchHint) return;
+  const handleCopySteamOpts = async () => {
+    const text = plan?.steamLaunchOptionsLine || activeGame.protonLaunchHint;
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(activeGame.protonLaunchHint);
-      setCopiedHint(true);
-      setTimeout(() => setCopiedHint(false), 2000);
+      await navigator.clipboard.writeText(text);
+      setCopiedOpts(true);
+      setTimeout(() => setCopiedOpts(false), 2000);
     } catch {
-      // ignore clipboard failure
+      // ignore
     }
   };
 
@@ -117,28 +116,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const handleSyncSteam = async () => {
+    setSyncingSteam(true);
+    try {
+      await onSyncSteamLaunchOptions();
+    } finally {
+      setSyncingSteam(false);
+    }
+  };
+
   return (
-    <div className="p-6 space-y-6 max-w-6xl mx-auto">
-      {/* Hero Banner */}
-      <div className="rounded-2xl bg-gradient-to-br from-[var(--bg-surface)] via-[var(--bg-surface)] to-[var(--accent-soft)] border border-[var(--border-subtle)] p-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="p-6 space-y-6 max-w-6xl mx-auto view-enter">
+      {/* Game Header */}
+      <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6">
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[var(--accent-primary)]/20 text-[var(--accent-primary)] border border-[var(--accent-primary)]/30">
-                {activeGame.engine}
-              </span>
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 flex-wrap text-xs font-mono text-[var(--text-muted)]">
+              <span>{activeGame.engine}</span>
+              <span>·</span>
+              <span>
                 {activeGame.source === "steam"
-                  ? `Steam App ${activeGame.steamAppId ?? ""}`
-                  : "Custom Directory"}
+                  ? `Steam ${activeGame.steamAppId ?? ""}`
+                  : "Custom directory"}
               </span>
               {activeGame.gamebananaId && (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
-                  GameBanana #{activeGame.gamebananaId}
-                </span>
+                <>
+                  <span>·</span>
+                  <span>GameBanana #{activeGame.gamebananaId}</span>
+                </>
               )}
             </div>
-            <h2 className="text-2xl font-extrabold text-[var(--text-primary)] tracking-tight">
+            <h2 className="text-2xl font-medium text-[var(--text-primary)] leading-tight">
               {activeGame.name}
             </h2>
             <p className="text-xs font-mono text-[var(--text-muted)] truncate">
@@ -149,123 +157,191 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               onClick={() => onOpenPath(activeGame.installDir)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-              <span>Game Folder</span>
+              <FolderOpen className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <span>Game folder</span>
             </button>
             <button
               onClick={() => onOpenPath(activeGame.modsDeployDir)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-              <span>~mods Folder</span>
+              <FolderOpen className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <span>~mods</span>
             </button>
             <button
               onClick={onImportMod}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent-primary)]/25 border border-[var(--accent-primary)]/30 text-xs font-semibold text-[var(--accent-primary)] cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Import Mod</span>
+              <Plus className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <span>Import mod</span>
             </button>
           </div>
         </div>
 
-        {/* Stat Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
-          <div
+        {/* Compact Numbers-Only Stat Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-[var(--border-subtle)]">
+          <button
             onClick={() => onNavigate("mods")}
-            className="p-3.5 rounded-xl bg-[var(--bg-base)]/70 border border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/40 transition-colors cursor-pointer"
+            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[var(--text-muted)] text-xs">
-              <span>Active Mods</span>
-              <Package className="w-4 h-4 text-[var(--accent-primary)]" />
-            </div>
-            <div className="text-xl font-bold text-[var(--text-primary)] mt-1">
+            <div className="text-xs text-[var(--text-muted)]">Active mods</div>
+            <div className="text-2xl font-medium text-[var(--text-primary)] mt-1.5 tabular-nums leading-none">
               {enabledMods.length}
-              <span className="text-xs font-normal text-[var(--text-muted)]">
-                {" "}
-                / {mods.length} installed
-              </span>
             </div>
-          </div>
+            <div className="text-xs text-[var(--text-muted)] mt-1.5 tabular-nums">
+              {mods.length} installed
+            </div>
+          </button>
 
-          <div
+          <button
             onClick={() => onNavigate("profiles")}
-            className="p-3.5 rounded-xl bg-[var(--bg-base)]/70 border border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/40 transition-colors cursor-pointer"
+            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[var(--text-muted)] text-xs">
-              <span>Active Profile</span>
-              <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
-            </div>
-            <div className="text-base font-bold text-[var(--text-primary)] mt-1.5 truncate">
+            <div className="text-xs text-[var(--text-muted)]">Loadout</div>
+            <div className="text-lg font-medium text-[var(--text-primary)] mt-2 truncate leading-none">
               {activeProfile?.name ?? "Default"}
             </div>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[var(--bg-base)]/70 border border-[var(--border-subtle)]">
-            <div className="flex items-center justify-between text-[var(--text-muted)] text-xs">
-              <span>Deployed PAKs</span>
-              <HardDrive className="w-4 h-4 text-[var(--accent-primary)]" />
+            <div className="text-xs text-[var(--text-muted)] mt-2 tabular-nums">
+              {profiles.length} {profiles.length === 1 ? "profile" : "profiles"}
             </div>
-            <div className="text-xl font-bold text-[var(--text-primary)] mt-1">
+          </button>
+
+          <div className="p-4 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)]">
+            <div className="text-xs text-[var(--text-muted)]">Deployed paks</div>
+            <div className="text-2xl font-medium text-[var(--text-primary)] mt-1.5 tabular-nums leading-none">
               {health?.deployedModCount ?? 0}
-              <span className="text-xs font-normal text-[var(--text-muted)]">
-                {" "}
-                ({formatBytes(totalBytes)})
-              </span>
+            </div>
+            <div className="text-xs font-mono text-[var(--text-muted)] mt-1.5 tabular-nums">
+              {formatBytes(totalBytes)}
             </div>
           </div>
 
-          <div
+          <button
             onClick={() => onNavigate("mods")}
-            className="p-3.5 rounded-xl bg-[var(--bg-base)]/70 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
           >
-            <div className="flex items-center justify-between text-[var(--text-muted)] text-xs">
-              <span>Conflicts</span>
-              {conflicts.length > 0 ? (
-                <AlertTriangle className="w-4 h-4 text-[var(--warning)]" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-[var(--success)]" />
-              )}
+            <div className="text-xs text-[var(--text-muted)]">Conflicts</div>
+            <div
+              className={`text-2xl font-medium mt-1.5 tabular-nums leading-none ${
+                conflicts.length > 0 ? "text-[var(--warning)]" : "text-[var(--text-primary)]"
+              }`}
+            >
+              {conflicts.length}
             </div>
-            <div className="text-xl font-bold text-[var(--text-primary)] mt-1">
-              {conflicts.length === 0 ? (
-                <span className="text-emerald-400">Clean</span>
-              ) : (
-                <span className="text-amber-400">{conflicts.length}</span>
-              )}
+            <div className="text-xs text-[var(--text-muted)] mt-1.5">
+              {conflicts.length === 0 ? "No overlaps" : "Review load order"}
             </div>
-          </div>
+          </button>
         </div>
       </div>
 
-      {/* Main 2-column grid */}
+      {/* Main 2-column grid (3/5 + 2/5 asymmetric rhythm) */}
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-        {/* Linux Readiness & Launch Helpers */}
-        <div className="lg:col-span-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Wrench className="w-4 h-4 text-[var(--accent-primary)]" />
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                Linux Readiness & Launch Helpers
-              </h3>
-            </div>
-            <span className="text-[11px] text-emerald-400 font-medium">
-              Native Linux • No Protontricks / .NET
-            </span>
+        {/* Forced Launch Diagnostic & Readiness */}
+        <div className="lg:col-span-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h3 className="text-sm font-medium text-[var(--text-primary)]">
+              Launch diagnostic
+            </h3>
+            <select
+              value={activeGame.launchMode}
+              onChange={(e) => onChangeLaunchMode(e.target.value as LaunchMode)}
+              title="Modded launch strategy"
+              className="h-8 px-2.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indicator)] cursor-pointer"
+            >
+              <option value="auto" className="bg-[var(--bg-surface)]">Auto</option>
+              <option value="steamApplaunch" className="bg-[var(--bg-surface)]">Steam -applaunch</option>
+              <option value="directProton" className="bg-[var(--bg-surface)]">Direct Proton</option>
+              <option value="customCommand" className="bg-[var(--bg-surface)]">Custom command</option>
+            </select>
           </div>
 
-          {/* Health Pills */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <StatusTile
-              ok={Boolean(health?.paksExists)}
+          {/* Terminal-Grade Forced Command Readout (Product Moment) */}
+          {plan && (
+            <div className="rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-strong)] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-indicator)]" />
+                  <span>Forced modded command</span>
+                </span>
+                <span className="text-xs font-mono text-[var(--text-muted)]">
+                  {plan.effectiveMode}
+                  {plan.detectedProtonName ? ` · ${plan.detectedProtonName}` : ""}
+                </span>
+              </div>
+
+              <code className="block text-xs font-mono text-[var(--text-primary)] bg-[var(--bg-base)] px-3 py-2.5 rounded-md border border-[var(--border-subtle)] break-all leading-relaxed">
+                {plan.commandPreview}
+              </code>
+
+              <div className="text-xs text-[var(--text-secondary)]">
+                {plan.reason}
+              </div>
+
+              {(plan.forcedArgs.length > 0 || plan.effectiveDllOverrides.length > 0) && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {plan.forcedArgs.map((arg) => (
+                    <span
+                      key={arg}
+                      className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)]"
+                    >
+                      {arg}
+                    </span>
+                  ))}
+                  {plan.effectiveDllOverrides.map((dll) => (
+                    <span
+                      key={dll}
+                      className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--accent-text)]"
+                    >
+                      {dll}=n,b
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {activeGame.steamAppId && (
+                <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {plan.steamLocalconfigSynced
+                      ? "Steam Launch Options synced"
+                      : "Steam Launch Options not synced"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleCopySteamOpts}
+                      className="h-8 px-2.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+                    >
+                      {copiedOpts ? (
+                        <Check className="w-4 h-4 text-[var(--success)]" strokeWidth={1.5} />
+                      ) : (
+                        <Copy className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+                      )}
+                      <span>{copiedOpts ? "Copied" : "Copy Steam options"}</span>
+                    </button>
+                    <button
+                      onClick={handleSyncSteam}
+                      disabled={syncingSteam}
+                      className="h-8 px-3 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer disabled:opacity-50"
+                    >
+                      {syncingSteam ? "Syncing" : "Sync to Steam"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Environment Checks */}
+          <div className="grid grid-cols-2 gap-3">
+            <StatusRow
+              state={health?.paksExists ? "ok" : "warn"}
               label="Content/Paks"
               detail={health?.paksExists ? "Verified" : "Missing"}
             />
-            <StatusTile
-              ok={!activeGame.usesSig || Boolean(health?.defaultSigFound)}
-              label="Base .sig Auto-Copy"
+            <StatusRow
+              state={!activeGame.usesSig || health?.defaultSigFound ? "ok" : "warn"}
+              label="Base .sig file"
               detail={
                 activeGame.usesSig
                   ? health?.defaultSigFound
@@ -275,99 +351,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               }
             />
             {activeGame.supportsUe4ss && (
-              <StatusTile
-                ok={Boolean(health?.ue4ssInstalled)}
-                neutral={!health?.ue4ssInstalled}
-                label="UE4SS Loader"
-                detail={health?.ue4ssInstalled ? "Installed in Win64" : "Optional (Not installed)"}
+              <StatusRow
+                state={health?.ue4ssInstalled ? "ok" : "neutral"}
+                label="UE4SS"
+                detail={health?.ue4ssInstalled ? "Detected in Win64" : "Optional"}
               />
             )}
             {activeGame.supportsSzModlib && (
-              <StatusTile
-                ok={Boolean(health?.szModlibInstalled)}
-                neutral={!health?.szModlibInstalled}
-                label="SZModLib / ZeroSpark"
-                detail={health?.szModlibInstalled ? "Detected" : "Optional (Install via Browse)"}
+              <StatusRow
+                state={health?.szModlibInstalled ? "ok" : "neutral"}
+                label="SZModLib"
+                detail={health?.szModlibInstalled ? "Detected" : "Optional"}
               />
             )}
             {activeGame.usesUtoc && (
-              <StatusTile
-                ok={Boolean(health?.asiLoaderInstalled)}
-                neutral={!health?.asiLoaderInstalled}
-                label="UTOC / ASI Bypass"
-                detail={health?.asiLoaderInstalled ? "DLL/plugins present" : "Only needed for UTOC mods"}
+              <StatusRow
+                state={health?.asiLoaderInstalled ? "ok" : "neutral"}
+                label="UTOC / ASI bypass"
+                detail={health?.asiLoaderInstalled ? "Detected in Win64" : "Only for UTOC mods"}
               />
             )}
             {activeGame.hasEac && activeGame.definitionId === "dbfz" && (
-              <StatusTile
-                ok={Boolean(health?.dbfzEacBypassReady)}
-                label="DBFZ EAC Offline Binary"
-                detail={health?.dbfzEacBypassReady ? "Ready" : "Needs 1-click setup"}
+              <StatusRow
+                state={health?.dbfzEacBypassReady ? "ok" : "warn"}
+                label="DBFZ EAC binary"
+                detail={health?.dbfzEacBypassReady ? "Ready" : "Not prepared"}
               />
             )}
           </div>
 
-          {/* DBFZ EAC helper button */}
           {activeGame.definitionId === "dbfz" && !health?.dbfzEacBypassReady && (
-            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="text-xs text-amber-200">
-                  DBFZ requires <code className="font-mono">RED-Win64-Shipping-eac-nop-loaded.exe</code> for offline modded play.
-                </div>
+            <div className="p-3 rounded-lg bg-[var(--bg-base)] border border-[var(--warning)]/30 flex items-center justify-between gap-3">
+              <div className="text-xs text-[var(--text-secondary)]">
+                DBFZ offline modding requires{" "}
+                <code className="font-mono text-[var(--text-primary)]">
+                  RED-Win64-Shipping-eac-nop-loaded.exe
+                </code>
               </div>
               <button
                 onClick={handleDbfzEac}
                 disabled={patchingEac}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950 shrink-0 cursor-pointer disabled:opacity-50"
+                className="h-8 px-3 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] shrink-0 transition-colors duration-150 cursor-pointer disabled:opacity-50"
               >
-                {patchingEac ? "Creating..." : "Prepare EAC Bypass"}
+                {patchingEac ? "Creating" : "Prepare binary"}
               </button>
             </div>
           )}
 
-          {/* Proton Steam Launch Options Hint */}
-          {activeGame.protonLaunchHint && (
-            <div className="p-3.5 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  Recommended Steam Launch Options (Proton)
-                </span>
-                <button
-                  onClick={handleCopyHint}
-                  className="flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
-                >
-                  {copiedHint ? (
-                    <>
-                      <Check className="w-3 h-3" /> Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" /> Copy
-                    </>
-                  )}
-                </button>
-              </div>
-              <code className="block text-xs font-mono text-sky-300 bg-[var(--bg-sidebar)] px-3 py-2 rounded-lg border border-[var(--border-subtle)] break-all">
-                {activeGame.protonLaunchHint}
-              </code>
-            </div>
-          )}
-
-          {activeGame.notes && (
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              {activeGame.notes}
-            </p>
-          )}
-
           {health && health.warnings.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {health.warnings.map((w, i) => (
                 <div
                   key={i}
-                  className="flex items-start gap-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 px-3 py-2 rounded-lg"
+                  className="flex items-start gap-2.5 text-xs text-[var(--warning)] bg-[var(--bg-base)] border border-[var(--warning)]/25 px-3 py-2.5 rounded-lg"
                 >
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)] shrink-0 mt-1.5" />
                   <span>{w}</span>
                 </div>
               ))}
@@ -375,55 +413,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
 
-        {/* Quick Actions & Recent Mods */}
-        <div className="lg:col-span-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 flex flex-col justify-between gap-4">
+        {/* Load Order Snapshot */}
+        <div className="lg:col-span-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                Recent Mods
+              <h3 className="text-sm font-medium text-[var(--text-primary)]">
+                Load order
               </h3>
               <button
                 onClick={() => onNavigate("mods")}
-                className="text-xs font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+                className="text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
               >
-                Manage All
+                Manage all
               </button>
             </div>
 
             {mods.length === 0 ? (
-              <div className="py-8 text-center space-y-2.5 rounded-xl bg-[var(--bg-base)]/50 border border-dashed border-[var(--border-strong)]">
-                <Package className="w-8 h-8 mx-auto text-[var(--text-muted)] opacity-60" />
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  No mods installed for {activeGame.shortName}
+              <div className="py-10 px-4 text-center space-y-2 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)]">
+                <div className="text-sm font-medium text-[var(--text-primary)]">
+                  No mods installed
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)] px-4">
-                  Browse GameBanana directly inside Unverum Linux or drop any .zip / .7z / .rar / .pak archive here.
+                <p className="text-xs text-[var(--text-muted)]">
+                  Browse GameBanana by character or type, or drop an archive onto this window.
                 </p>
               </div>
             ) : (
-              <div className="space-y-2">
-                {mods.slice(0, 5).map((m) => (
+              <div className="divide-y divide-[var(--border-subtle)] rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] overflow-hidden">
+                {mods.slice(0, 7).map((m) => (
                   <div
                     key={m.id}
-                    className="p-2.5 rounded-xl bg-[var(--bg-base)]/70 border border-[var(--border-subtle)] flex items-center justify-between gap-2.5"
+                    className="h-11 px-3 flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="text-xs font-mono tabular-nums text-[var(--text-muted)] w-6 shrink-0">
+                        #{formatSlotIndex(m.priority)}
+                      </span>
                       <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          m.enabled ? "bg-[var(--accent-primary)] shadow-[0_0_8px_var(--accent-primary)]" : "bg-[var(--text-muted)]/40"
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          m.enabled ? "bg-[var(--accent-indicator)]" : "bg-[var(--border-strong)]"
                         }`}
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                        <div className="text-xs font-medium text-[var(--text-primary)] truncate">
                           {m.name}
                         </div>
-                        <div className="text-[10px] text-[var(--text-muted)] truncate">
-                          {m.paks.length} pak(s) • {formatBytes(m.sizeBytes)}
+                        <div className="text-xs text-[var(--text-muted)] truncate">
+                          {m.category || `${m.paks.length} pak`}
                         </div>
                       </div>
                     </div>
-                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] shrink-0">
-                      {m.enabled ? "ON" : "OFF"}
+                    <span className="text-xs font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+                      {formatBytes(m.sizeBytes)}
                     </span>
                   </div>
                 ))}
@@ -433,10 +473,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <button
             onClick={() => onNavigate("browse")}
-            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--accent-primary)]/25 border border-[var(--accent-primary)]/30 text-xs font-bold text-[var(--accent-primary)] transition-colors cursor-pointer"
+            className="w-full h-9 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center justify-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
           >
-            <Store className="w-4 h-4" />
-            <span>Browse GameBanana Mods</span>
+            <Store className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <span>Browse GameBanana</span>
           </button>
         </div>
       </div>
@@ -444,23 +484,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 };
 
-const StatusTile: React.FC<{
-  ok: boolean;
-  neutral?: boolean;
+const StatusRow: React.FC<{
+  state: "ok" | "warn" | "neutral";
   label: string;
   detail: string;
-}> = ({ ok, neutral, label, detail }) => (
-  <div className="p-3 rounded-xl bg-[var(--bg-base)]/70 border border-[var(--border-subtle)] flex items-start gap-2.5">
-    {ok ? (
-      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-    ) : neutral ? (
-      <div className="w-4 h-4 rounded-full border-2 border-[var(--text-muted)]/40 shrink-0 mt-0.5" />
-    ) : (
-      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-    )}
+}> = ({ state, label, detail }) => (
+  <div className="p-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-start gap-2.5">
+    <span
+      className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
+        state === "ok"
+          ? "bg-[var(--success)]"
+          : state === "warn"
+            ? "bg-[var(--warning)]"
+            : "bg-[var(--border-strong)]"
+      }`}
+    />
     <div className="min-w-0">
-      <div className="text-xs font-semibold text-[var(--text-primary)]">{label}</div>
-      <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{detail}</div>
+      <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
+      <div className="text-xs text-[var(--text-muted)] truncate mt-0.5 font-mono">{detail}</div>
     </div>
   </div>
 );

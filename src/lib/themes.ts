@@ -8,21 +8,21 @@ export interface ThemeDefinition {
 export const THEMES: ThemeDefinition[] = [
   {
     id: "slate-cobalt",
-    name: "Slate Cobalt",
-    description: "Signature dark grey surfaces with crisp cobalt blue accents",
-    swatches: ["#14171d", "#1d222b", "#3b82f6"],
+    name: "Graphite Cobalt",
+    description: "Neutral dark grey surfaces with a cobalt blue accent",
+    swatches: ["#141518", "#1a1b1f", "#2563eb"],
   },
   {
     id: "graphite-sky",
     name: "Graphite Sky",
-    description: "Neutral charcoal grey with bright glacial blue highlights",
-    swatches: ["#16171a", "#22242a", "#38bdf8"],
+    description: "Neutral charcoal surfaces with a clear sky blue accent",
+    swatches: ["#141517", "#1a1c1f", "#0284c7"],
   },
   {
     id: "abyss-navy",
-    name: "Abyss Navy",
-    description: "Deep midnight slate with electric indigo-blue accents",
-    swatches: ["#0d111a", "#161e2e", "#60a5fa"],
+    name: "Ink Navy",
+    description: "Deep ink-tinted surfaces with a cobalt blue accent",
+    swatches: ["#0f1219", "#151923", "#2563eb"],
   },
 ];
 
@@ -49,6 +49,10 @@ export function formatPriorityPrefix(index: number): string {
   const tildes = Math.floor(index / 26);
   const letter = String.fromCharCode(97 + (index % 26));
   return `${"~".repeat(tildes)}${letter}`;
+}
+
+export function formatSlotIndex(index: number): string {
+  return String(index + 1).padStart(2, "0");
 }
 
 export function formatRelativeUnix(ts: number): string {

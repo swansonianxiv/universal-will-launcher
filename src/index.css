@@ -2,68 +2,75 @@
 
 /*
  * Semantic Theme Tokens
- * Default: "slate-cobalt" (Dark Grey + Cobalt Blue)
- * Designed for effortless addition of more themes later.
+ * Default: "slate-cobalt" — Neutral dark graphite surfaces with a single cobalt blue accent.
+ * Hairlines use primary text at 8% opacity; depth comes from surface steps, not glows.
  */
 :root,
 [data-theme="slate-cobalt"] {
-  --bg-base: #12151b;
-  --bg-sidebar: #161a22;
-  --bg-surface: #1b2029;
-  --bg-elevated: #222834;
-  --bg-hover: #293140;
-  --border-subtle: #272e3b;
-  --border-strong: #354052;
-  --text-primary: #edf2f7;
-  --text-secondary: #9aa7b8;
-  --text-muted: #697588;
-  --accent-primary: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-glow: rgba(59, 130, 246, 0.35);
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --danger: #ef4444;
+  --bg-sidebar: #101113;
+  --bg-base: #141518;
+  --bg-surface: #1a1b1f;
+  --bg-elevated: #222429;
+  --bg-hover: #2a2c33;
+  --border-subtle: rgba(237, 237, 237, 0.08);
+  --border-strong: rgba(237, 237, 237, 0.14);
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #787880;
+  /* Primary fill passes 4.5:1 with white text; accent-text passes 7:1 on dark surfaces */
+  --accent-primary: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #60a5fa;
+  --accent-indicator: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.12);
+  --success: #4cc38a;
+  --warning: #e5a93c;
+  --danger: #e5484d;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="graphite-sky"] {
-  --bg-base: #141518;
-  --bg-sidebar: #191b1f;
-  --bg-surface: #1f2227;
-  --bg-elevated: #272b32;
-  --bg-hover: #30353e;
-  --border-subtle: #2b3038;
-  --border-strong: #3d4450;
-  --text-primary: #f1f5f9;
-  --text-secondary: #a1aab8;
-  --text-muted: #707987;
-  --accent-primary: #38bdf8;
-  --accent-hover: #0ea5e9;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --accent-glow: rgba(56, 189, 248, 0.32);
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --danger: #ef4444;
+  --bg-sidebar: #0f1012;
+  --bg-base: #141517;
+  --bg-surface: #1a1c1f;
+  --bg-elevated: #22252a;
+  --bg-hover: #2a2e34;
+  --border-subtle: rgba(237, 237, 237, 0.08);
+  --border-strong: rgba(237, 237, 237, 0.14);
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #787880;
+  --accent-primary: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-text: #38bdf8;
+  --accent-indicator: #0ea5e9;
+  --accent-soft: rgba(14, 165, 233, 0.12);
+  --success: #4cc38a;
+  --warning: #e5a93c;
+  --danger: #e5484d;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="abyss-navy"] {
-  --bg-base: #0c1018;
-  --bg-sidebar: #101622;
-  --bg-surface: #151d2c;
-  --bg-elevated: #1c273b;
-  --bg-hover: #24324c;
-  --border-subtle: #202d44;
-  --border-strong: #2f4263;
-  --text-primary: #eef4ff;
-  --text-secondary: #94a8c7;
-  --text-muted: #607596;
-  --accent-primary: #60a5fa;
-  --accent-hover: #3b82f6;
-  --accent-soft: rgba(96, 165, 250, 0.16);
-  --accent-glow: rgba(96, 165, 250, 0.35);
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --danger: #ef4444;
+  --bg-sidebar: #0b0d12;
+  --bg-base: #0f1219;
+  --bg-surface: #151923;
+  --bg-elevated: #1c2230;
+  --bg-hover: #242b3c;
+  --border-subtle: rgba(238, 240, 245, 0.08);
+  --border-strong: rgba(238, 240, 245, 0.15);
+  --text-primary: #eef0f5;
+  --text-secondary: #a3a9b8;
+  --text-muted: #7a8296;
+  --accent-primary: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #60a5fa;
+  --accent-indicator: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --success: #4cc38a;
+  --warning: #e5a93c;
+  --danger: #e5484d;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 * {
@@ -77,12 +84,41 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: "IBM Plex Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   background-color: var(--bg-base);
   color: var(--text-primary);
 }
 
-/* Crisp custom scrollbars */
+code,
+pre,
+.font-mono {
+  font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+@keyframes subtle-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-enter {
+  animation: subtle-enter 220ms var(--ease-out) both;
+}
+
+/* Quiet native scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -91,9 +127,9 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 9999px;
+  background: rgba(237, 237, 237, 0.12);
+  border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
+  background: rgba(237, 237, 237, 0.22);
 }

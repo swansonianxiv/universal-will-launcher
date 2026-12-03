@@ -1,8 +1,8 @@
-use crate::models::{GameDefinition, GameSource, InstalledGame};
+use crate::models::{GameDefinition, GameSource, InstalledGame, LaunchMode};
 use std::path::{Path, PathBuf};
 
 /// Complete catalog of officially supported Unverum UE4/UE5 games,
-/// verified against TekkaGB/Unverum's game definitions and GameBanana IDs.
+/// verified against TekkaGB/Unverum's game definitions, launch requirements, and GameBanana IDs.
 pub fn builtin_game_catalog() -> Vec<GameDefinition> {
     vec![
         GameDefinition {
@@ -24,11 +24,13 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#3b82f6".into(),
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
             proton_launch_hint: Some(
                 "WINEDLLOVERRIDES=\"dsound=n,b;dwmapi=n,b;dinput8=n,b\" %command% -fileopenlog".into(),
             ),
             notes: Some(
-                "Supports ~mods (PAK/UTOC/UCAS), SZModLib (.uplugin), ZeroSpark JSON, DBColorZ JSON, and UE4SS. Add WINEDLLOVERRIDES in Steam Launch Options if using UTOC bypass or UE4SS DLLs.".into(),
+                "Automatically forces -fileopenlog when starting modded, and forces WINEDLLOVERRIDES via Proton whenever UTOC bypass or UE4SS DLLs are detected in Binaries/Win64.".into(),
             ),
         },
         GameDefinition {
@@ -50,36 +52,11 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#60a5fa".into(),
-            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%".into()),
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
+            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dwmapi=n,b;xapofx1_5=n,b\" %command% -fileopenlog".into()),
             notes: Some(
-                "Standard UE4 ~mods + automatic .sig copying works out of the box under Steam Proton. Only set WINEDLLOVERRIDES if using UE4SS.".into(),
-            ),
-        },
-        GameDefinition {
-            id: "dbfz".into(),
-            name: "Dragon Ball FighterZ".into(),
-            short_name: "DBFZ".into(),
-            engine: "UE4".into(),
-            steam_app_ids: vec!["678950".into()],
-            gamebanana_id: Some(6246),
-            project_folder: "RED".into(),
-            executable_names: vec![
-                "DBFighterZ.exe".into(),
-                "RED/Binaries/Win64/RED-Win64-Shipping.exe".into(),
-                "RED/Binaries/Win64/RED-Win64-Shipping-eac-nop-loaded.exe".into(),
-            ],
-            default_folder_names: vec!["DRAGON BALL FighterZ".into()],
-            uses_sig: true,
-            uses_utoc: false,
-            supports_sz_modlib: false,
-            supports_ue4ss: false,
-            has_eac: true,
-            accent_color: "#38bdf8".into(),
-            proton_launch_hint: Some(
-                "Add -eac-nop-loaded or use the built-in EAC offline binary helper for offline modding.".into(),
-            ),
-            notes: Some(
-                "Uses EasyAntiCheat online. Unverum Linux can create RED-Win64-Shipping-eac-nop-loaded.exe automatically for offline modded play.".into(),
+                "Automatically forces -fileopenlog when starting modded, and automatically enables Proton WINEDLLOVERRIDES if UE4SS or custom hook DLLs (dwmapi, xapofx1_5, dsound) are present.".into(),
             ),
         },
         GameDefinition {
@@ -101,8 +78,39 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#2563eb".into(),
-            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dwmapi=n,b\" %command%".into()),
-            notes: Some("Supports both the Full Edition (2157560) and Free Edition (2667960) on Steam.".into()),
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
+            proton_launch_hint: Some("%command% -fileopenlog".into()),
+            notes: Some(
+                "GBVSR strictly requires -fileopenlog for ~mods to load. Unverum Linux automatically forces -fileopenlog on every modded launch (supports Full 2157560 & Free 2667960 editions).".into(),
+            ),
+        },
+        GameDefinition {
+            id: "dbfz".into(),
+            name: "Dragon Ball FighterZ".into(),
+            short_name: "DBFZ".into(),
+            engine: "UE4".into(),
+            steam_app_ids: vec!["678950".into()],
+            gamebanana_id: Some(6246),
+            project_folder: "RED".into(),
+            executable_names: vec![
+                "RED/Binaries/Win64/RED-Win64-Shipping-eac-nop-loaded.exe".into(),
+                "DBFighterZ.exe".into(),
+                "RED/Binaries/Win64/RED-Win64-Shipping.exe".into(),
+            ],
+            default_folder_names: vec!["DRAGON BALL FighterZ".into()],
+            uses_sig: true,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: false,
+            has_eac: true,
+            accent_color: "#38bdf8".into(),
+            required_mod_args: vec!["-eac-nop-loaded".into()],
+            required_dll_overrides: vec![],
+            proton_launch_hint: Some("%command% -eac-nop-loaded".into()),
+            notes: Some(
+                "Uses EasyAntiCheat online. Unverum Linux can create RED-Win64-Shipping-eac-nop-loaded.exe and force-launch it via Proton with -eac-nop-loaded for offline modding.".into(),
+            ),
         },
         GameDefinition {
             id: "gbvs".into(),
@@ -120,8 +128,10 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#3b82f6".into(),
-            proton_launch_hint: None,
-            notes: Some("Standard UE4 ~mods + .sig deployment.".into()),
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
+            proton_launch_hint: Some("%command% -fileopenlog".into()),
+            notes: Some("Standard UE4 ~mods + .sig deployment with automatic -fileopenlog.".into()),
         },
         GameDefinition {
             id: "dnf".into(),
@@ -139,7 +149,9 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#60a5fa".into(),
-            proton_launch_hint: None,
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
+            proton_launch_hint: Some("%command% -fileopenlog".into()),
             notes: None,
         },
         GameDefinition {
@@ -158,6 +170,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#38bdf8".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: None,
         },
@@ -180,6 +194,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#3b82f6".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: None,
         },
@@ -199,7 +215,9 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#60a5fa".into(),
-            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dsound=n,b;dinput8=n,b\" %command%".into()),
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
+            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dsound=n,b;dinput8=n,b\" %command% -fileopenlog".into()),
             notes: Some("Uses IO Store (UTOC/UCAS) archives alongside PAK files.".into()),
         },
         GameDefinition {
@@ -221,6 +239,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#3b82f6".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: None,
         },
@@ -243,6 +263,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#38bdf8".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: None,
         },
@@ -265,6 +287,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#60a5fa".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: Some("Supports both Steam and Epic Games / Heroic install directories.".into()),
         },
@@ -284,6 +308,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: true,
             accent_color: "#2563eb".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: Some("Requires offline / EAC-disabled executable for modded play.".into()),
             notes: None,
         },
@@ -303,6 +329,8 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: false,
             has_eac: false,
             accent_color: "#3b82f6".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: None,
         },
@@ -325,10 +353,16 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#60a5fa".into(),
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: Some("Supports Steam PC (Vengeance) as well as custom Switch emulator mod directories.".into()),
         },
     ]
+}
+
+pub fn find_definition_by_id(id: &str) -> Option<GameDefinition> {
+    builtin_game_catalog().into_iter().find(|g| g.id == id)
 }
 
 pub fn find_definition_by_steam_app_id(app_id: &str) -> Option<GameDefinition> {
@@ -349,17 +383,14 @@ pub fn resolve_ue_structure(
     install_dir: &Path,
     def: Option<&GameDefinition>,
 ) -> Option<(PathBuf, PathBuf, Option<PathBuf>, Option<PathBuf>, bool, bool)> {
-    // Try definition's expected project folder first
     let mut candidate_projects: Vec<PathBuf> = Vec::new();
     if let Some(d) = def {
         if !d.project_folder.is_empty() {
             candidate_projects.push(install_dir.join(&d.project_folder));
         }
     }
-    // Also check root directly (e.g. KH3 Epic Games has Content/Paks right at root)
     candidate_projects.push(install_dir.to_path_buf());
 
-    // Scan immediate subdirectories for `<SubDir>/Content/Paks`
     if let Ok(entries) = std::fs::read_dir(install_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -386,7 +417,6 @@ pub fn resolve_ue_structure(
                 None
             };
 
-            // Detect .sig and .utoc files in Paks dir
             let mut has_sig = false;
             let mut has_utoc = false;
             if let Ok(pak_entries) = std::fs::read_dir(&paks_dir) {
@@ -401,7 +431,6 @@ pub fn resolve_ue_structure(
                 }
             }
 
-            // Locate executable
             let mut exe_path: Option<PathBuf> = None;
             if let Some(d) = def {
                 for exe_name in &d.executable_names {
@@ -413,7 +442,6 @@ pub fn resolve_ue_structure(
                 }
             }
             if exe_path.is_none() {
-                // Fallback: look for .exe in install_dir or Binaries/Win64
                 if let Ok(entries) = std::fs::read_dir(install_dir) {
                     for entry in entries.flatten() {
                         let p = entry.path();
@@ -485,6 +513,10 @@ pub fn build_installed_game(
             steam_app_id: steam_app_id.or_else(|| d.steam_app_ids.first().cloned()),
             gamebanana_id: custom_gamebanana_id.or(d.gamebanana_id),
             source,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: d.required_mod_args.clone(),
+            required_dll_overrides: d.required_dll_overrides.clone(),
             custom_launch_command: None,
             launch_args: String::new(),
             uses_sig: d.uses_sig || detected_sig,
@@ -516,7 +548,14 @@ pub fn build_installed_game(
         let id = if let Some(ref app_id) = steam_app_id {
             format!("steam-{}", app_id)
         } else {
-            format!("custom-{}", if slug.is_empty() { uuid::Uuid::new_v4().to_string() } else { slug })
+            format!(
+                "custom-{}",
+                if slug.is_empty() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    slug
+                }
+            )
         };
 
         Some(InstalledGame {
@@ -524,7 +563,11 @@ pub fn build_installed_game(
             definition_id: None,
             name,
             short_name,
-            engine: if detected_utoc { "UE5 / UE4 IOStore".into() } else { "UE4 / UE5".into() },
+            engine: if detected_utoc {
+                "UE5 / UE4 IOStore".into()
+            } else {
+                "UE4 / UE5".into()
+            },
             install_dir: install_dir.to_string_lossy().to_string(),
             paks_dir: paks_dir.to_string_lossy().to_string(),
             mods_deploy_dir: mods_deploy_dir.to_string_lossy().to_string(),
@@ -534,6 +577,10 @@ pub fn build_installed_game(
             steam_app_id,
             gamebanana_id: custom_gamebanana_id,
             source,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
             custom_launch_command: None,
             launch_args: String::new(),
             uses_sig: detected_sig,
@@ -541,8 +588,10 @@ pub fn build_installed_game(
             supports_sz_modlib: false,
             supports_ue4ss: true,
             has_eac: false,
-            proton_launch_hint: None,
-            notes: Some("Auto-detected Unreal Engine directory. Standard ~mods PAK/UTOC/UCAS deployment enabled.".into()),
+            proton_launch_hint: Some("%command% -fileopenlog".into()),
+            notes: Some(
+                "Auto-detected Unreal Engine directory. Automatically forces -fileopenlog when starting with mods.".into(),
+            ),
             last_deployed_at: None,
         })
     }

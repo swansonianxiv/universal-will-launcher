@@ -2,15 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import {
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
-  Info,
-  X,
-  Upload,
-  Loader2,
-} from "lucide-react";
+import { X, Upload, Loader2 } from "lucide-react";
 import type {
   AppSettings,
   DeepLinkResolved,
@@ -20,6 +12,7 @@ import type {
   GameDefinition,
   GameHealthStatus,
   InstalledGame,
+  LaunchMode,
   ModConflict,
   ModItem,
   ModProfile,
@@ -153,17 +146,16 @@ export function App() {
   const handleIncomingUri = useCallback(
     async (rawUri: string) => {
       try {
-        pushToast("Resolving 1-Click GameBanana link...", "info");
+        pushToast("Resolving 1-click link", "info");
         const resolved = await api.resolveUnverumUri(rawUri);
         setDeepLinkModal(resolved);
       } catch (e) {
-        pushToast("Invalid 1-Click link", "error", String(e));
+        pushToast("Invalid 1-click link", "error", String(e));
       }
     },
     [pushToast],
   );
 
-  // Listen to backend download progress & unverum:// deep link events
   useEffect(() => {
     let unlistenDl: (() => void) | null = null;
     let unlistenUri: (() => void) | null = null;
@@ -199,7 +191,7 @@ export function App() {
         } else if (event.payload.type === "drop") {
           setIsDragHover(false);
           if (!activeGame) {
-            pushToast("Select a game first before dropping mods", "warning");
+            pushToast("Select a game before dropping mods", "warning");
             return;
           }
           const paths = event.payload.paths;
@@ -207,7 +199,7 @@ export function App() {
             try {
               const item = await api.importLocalMod({ gameId: activeGame.id, sourcePath: p });
               setAllMods((prev) => [...prev, item]);
-              pushToast(`Imported "${item.name}"`, "success", `${item.paks.length} pak(s) detected`);
+              pushToast(`Imported ${item.name}`, "success", `${item.paks.length} pak detected`);
             } catch (err) {
               pushToast("Import failed", "error", String(err));
             }
@@ -247,7 +239,7 @@ export function App() {
       const data = await api.getBootstrapState();
       setAllProfiles(data.profiles);
       setDetectedSteamRoots(data.detectedSteamRoots);
-      pushToast(`Scan complete — ${updated.length} game(s) found`, "success");
+      pushToast(`Scan complete · ${updated.length} games found`, "success");
     } catch (e) {
       pushToast("Rescan failed", "error", String(e));
     }
@@ -265,7 +257,7 @@ export function App() {
       setGames(data.games);
       setAllProfiles(data.profiles);
       setSettings(data.settings);
-      pushToast(`Added "${added.name}"`, "success", added.paksDir);
+      pushToast(`Added ${added.name}`, "success", added.paksDir);
     } catch (e) {
       pushToast("Could not add game directory", "error", String(e));
       throw e;
@@ -290,13 +282,29 @@ export function App() {
     customLaunchCommand: string | null;
     launchArgs: string;
     gamebananaId: number | null;
+    launchMode?: LaunchMode;
+    forceModLaunchOptions?: boolean;
+    requiredModArgs?: string[];
+    requiredDllOverrides?: string[];
   }) => {
     try {
       const updated = await api.updateGameSettings(params);
       setGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+      await refreshGameDerived(updated.id);
       pushToast("Saved game settings", "success");
     } catch (e) {
       pushToast("Failed updating game settings", "error", String(e));
+    }
+  };
+
+  const handleSyncSteamLaunchOptions = async () => {
+    if (!activeGame) return;
+    try {
+      const msg = await api.syncSteamLaunchOptions(activeGame.id);
+      await refreshGameDerived(activeGame.id);
+      pushToast("Synced Steam launch options", "success", msg);
+    } catch (e) {
+      pushToast("Steam sync failed", "error", String(e));
     }
   };
 
@@ -304,17 +312,15 @@ export function App() {
     if (!activeGame) return;
     const selected = await open({
       multiple: true,
-      title: `Import Mod Archive or PAK for ${activeGame.shortName}`,
-      filters: [
-        { name: "Mod Archives & PAKs", extensions: ["zip", "7z", "rar", "pak"] },
-      ],
+      title: `Import archive or pak for ${activeGame.shortName}`,
+      filters: [{ name: "Mod archives and paks", extensions: ["zip", "7z", "rar", "pak"] }],
     });
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
     for (const p of paths) {
       try {
         const item = await api.importLocalMod({ gameId: activeGame.id, sourcePath: p });
         setAllMods((prev) => [...prev, item]);
-        pushToast(`Imported "${item.name}"`, "success", `${item.paks.length} pak(s) found`);
+        pushToast(`Imported ${item.name}`, "success", `${item.paks.length} pak found`);
       } catch (e) {
         pushToast("Import failed", "error", String(e));
       }
@@ -326,13 +332,13 @@ export function App() {
     const dir = await open({
       directory: true,
       multiple: false,
-      title: `Select Mod Folder to Import for ${activeGame.shortName}`,
+      title: `Select mod folder for ${activeGame.shortName}`,
     });
     if (typeof dir === "string") {
       try {
         const item = await api.importLocalMod({ gameId: activeGame.id, sourcePath: dir });
         setAllMods((prev) => [...prev, item]);
-        pushToast(`Imported "${item.name}"`, "success");
+        pushToast(`Imported ${item.name}`, "success");
       } catch (e) {
         pushToast("Folder import failed", "error", String(e));
       }
@@ -379,6 +385,20 @@ export function App() {
     }
   };
 
+  const handleUpdateModCategories = async (
+    modId: string,
+    rootCategory: string | null,
+    subCategory: string | null,
+  ) => {
+    try {
+      const updated = await api.updateModCategories(modId, rootCategory, subCategory);
+      setAllMods((prev) => prev.map((m) => (m.id === modId ? updated : m)));
+      pushToast("Updated mod category", "success");
+    } catch (e) {
+      pushToast("Failed updating mod category", "error", String(e));
+    }
+  };
+
   const handleDeleteMod = async (modId: string) => {
     try {
       await api.deleteMod(modId);
@@ -398,8 +418,8 @@ export function App() {
       pushToast(
         `Built loadout for ${activeGame.shortName}`,
         res.warnings.length > 0 ? "warning" : "success",
-        `${res.deployedMods} mod(s), ${res.deployedPaks} pak(s), ${res.copiedSigs} .sig file(s)${
-          res.warnings.length > 0 ? ` • ${res.warnings[0]}` : ""
+        `${res.deployedMods} mods · ${res.deployedPaks} paks · ${res.copiedSigs} sigs${
+          res.warnings.length > 0 ? ` · ${res.warnings[0]}` : ""
         }`,
       );
     } catch (e) {
@@ -415,7 +435,7 @@ export function App() {
     try {
       const msg = await api.launchGame(activeGame.id, modded);
       await refreshGameDerived(activeGame.id);
-      pushToast(modded ? "Launching Modded" : "Launching Vanilla", "success", msg);
+      pushToast(modded ? "Launching modded" : "Launching vanilla", "success", msg);
     } catch (e) {
       pushToast("Launch failed", "error", String(e));
     } finally {
@@ -440,7 +460,7 @@ export function App() {
       setAllProfiles(data.profiles);
       setAllMods(data.mods);
       setSettings(data.settings);
-      pushToast(`Profile "${created.name}" created & activated`, "success");
+      pushToast(`Profile ${created.name} created`, "success");
     } catch (e) {
       pushToast("Failed creating profile", "error", String(e));
     }
@@ -459,7 +479,7 @@ export function App() {
         activeProfiles: { ...s.activeProfiles, [activeGame.id]: profileId },
       }));
       const target = allProfiles.find((p) => p.id === profileId);
-      pushToast(`Switched to profile "${target?.name ?? "Loadout"}"`, "info");
+      pushToast(`Switched to ${target?.name ?? "loadout"}`, "info");
     } catch (e) {
       pushToast("Failed switching profile", "error", String(e));
     }
@@ -500,16 +520,16 @@ export function App() {
     const targetGameId = overrideGameId || activeGame?.id;
     if (!targetGameId) return;
     try {
-      pushToast(`Downloading "${mod.name}"`, "info", file.fileName);
+      pushToast(`Downloading ${mod.name}`, "info", file.fileName);
       const installed = await api.gbDownloadAndInstall({
         gameId: targetGameId,
         modSummary: mod,
         file,
       });
       setAllMods((prev) => [...prev, installed]);
-      pushToast(`Installed "${installed.name}"`, "success", `${installed.paks.length} pak(s) ready`);
+      pushToast(`Installed ${installed.name}`, "success", `${installed.paks.length} pak ready`);
     } catch (e) {
-      pushToast("Download/install failed", "error", String(e));
+      pushToast("Download failed", "error", String(e));
     }
   };
 
@@ -517,11 +537,7 @@ export function App() {
     try {
       const status = await api.registerProtocol();
       setProtocolStatus(status);
-      pushToast(
-        "Registered unverum:// protocol",
-        "success",
-        "GameBanana 1-Click Install links will now open Unverum Linux.",
-      );
+      pushToast("Registered unverum:// protocol", "success");
     } catch (e) {
       pushToast("Protocol registration failed", "error", String(e));
     }
@@ -532,21 +548,23 @@ export function App() {
     try {
       const msg = await api.prepareDbfzEac(activeGame.id);
       await refreshGameDerived(activeGame.id);
-      pushToast("DBFZ Offline EAC Binary Ready", "success", msg);
+      pushToast("DBFZ offline EAC binary ready", "success", msg);
     } catch (e) {
       pushToast("EAC setup failed", "error", String(e));
     }
   };
 
   const handleOpenPath = (path: string) => {
-    api.openPathInFileManager(path).catch((e) => pushToast("Failed opening folder", "error", String(e)));
+    api
+      .openPathInFileManager(path)
+      .catch((e) => pushToast("Failed opening folder", "error", String(e)));
   };
 
   if (booting) {
     return (
       <div className="h-screen w-screen bg-[var(--bg-base)] flex flex-col items-center justify-center gap-3 text-[var(--text-secondary)]">
-        <Loader2 className="w-8 h-8 animate-spin text-[var(--accent-primary)]" />
-        <div className="text-sm font-semibold">Scanning Steam libraries & loading Unverum Linux...</div>
+        <Loader2 className="w-5 h-5 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
+        <div className="text-xs font-medium">Scanning Steam libraries</div>
       </div>
     );
   }
@@ -560,15 +578,13 @@ export function App() {
     <div className="h-screen w-screen flex bg-[var(--bg-base)] text-[var(--text-primary)] overflow-hidden relative">
       {/* Drag & Drop Overlay */}
       {isDragHover && (
-        <div className="fixed inset-0 z-50 bg-[var(--bg-base)]/85 backdrop-blur-sm border-2 border-dashed border-[var(--accent-primary)] m-3 rounded-2xl flex flex-col items-center justify-center gap-3 pointer-events-none">
-          <div className="w-16 h-16 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center">
-            <Upload className="w-8 h-8" />
+        <div className="fixed inset-0 z-50 bg-[var(--bg-base)]/90 border border-dashed border-[var(--accent-indicator)] m-4 rounded-xl flex flex-col items-center justify-center gap-2 pointer-events-none">
+          <Upload className="w-6 h-6 text-[var(--accent-text)]" strokeWidth={1.5} />
+          <div className="text-sm font-medium text-[var(--text-primary)]">
+            Drop archive or folder to import
           </div>
-          <div className="text-lg font-bold text-white">
-            Drop Mod Archive or Folder to Import
-          </div>
-          <div className="text-xs text-[var(--text-secondary)]">
-            Supports .zip, .7z, .rar, .pak, or unpacked mod folders
+          <div className="text-xs text-[var(--text-muted)]">
+            .zip, .7z, .rar, .pak, or unpacked mod folders
           </div>
         </div>
       )}
@@ -614,6 +630,17 @@ export function App() {
               onOpenPath={handleOpenPath}
               onRescan={handleRescanGames}
               onPrepareDbfzEac={handlePrepareDbfzEac}
+              onSyncSteamLaunchOptions={handleSyncSteamLaunchOptions}
+              onChangeLaunchMode={async (mode) => {
+                if (!activeGame) return;
+                await handleUpdateGameSettings({
+                  gameId: activeGame.id,
+                  customLaunchCommand: activeGame.customLaunchCommand,
+                  launchArgs: activeGame.launchArgs,
+                  gamebananaId: activeGame.gamebananaId,
+                  launchMode: mode,
+                });
+              }}
               onNavigate={setActiveTab}
               onImportMod={handleImportArchive}
             />
@@ -628,6 +655,7 @@ export function App() {
               onToggleModPak={handleToggleModPak}
               onReorderMods={handleReorderMods}
               onRenameMod={handleRenameMod}
+              onUpdateModCategories={handleUpdateModCategories}
               onDeleteMod={handleDeleteMod}
               onImportArchive={handleImportArchive}
               onImportFolder={handleImportFolder}
@@ -728,24 +756,25 @@ export function App() {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto rounded-xl px-4 py-3 border shadow-2xl backdrop-blur-md flex items-start gap-2.5 text-xs ${
-              t.variant === "success"
-                ? "bg-[var(--bg-elevated)]/95 border-emerald-500/40 text-[var(--text-primary)]"
-                : t.variant === "error"
-                  ? "bg-[var(--bg-elevated)]/95 border-red-500/50 text-[var(--text-primary)]"
-                  : t.variant === "warning"
-                    ? "bg-[var(--bg-elevated)]/95 border-amber-500/50 text-[var(--text-primary)]"
-                    : "bg-[var(--bg-elevated)]/95 border-[var(--accent-primary)]/40 text-[var(--text-primary)]"
-            }`}
+            className="pointer-events-auto rounded-xl px-4 py-3 bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-start gap-2.5 text-xs"
           >
-            {t.variant === "success" && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />}
-            {t.variant === "error" && <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />}
-            {t.variant === "warning" && <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />}
-            {t.variant === "info" && <Info className="w-4 h-4 text-[var(--accent-primary)] shrink-0 mt-0.5" />}
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
+                t.variant === "success"
+                  ? "bg-[var(--success)]"
+                  : t.variant === "error"
+                    ? "bg-[var(--danger)]"
+                    : t.variant === "warning"
+                      ? "bg-[var(--warning)]"
+                      : "bg-[var(--accent-indicator)]"
+              }`}
+            />
             <div className="flex-1 min-w-0">
-              <div className="font-bold leading-snug">{t.title}</div>
+              <div className="font-medium text-[var(--text-primary)] leading-snug">
+                {t.title}
+              </div>
               {t.description && (
-                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 break-words">
+                <div className="text-xs text-[var(--text-secondary)] mt-0.5 break-words">
                   {t.description}
                 </div>
               )}
@@ -754,7 +783,7 @@ export function App() {
               onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
               className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </div>
         ))}

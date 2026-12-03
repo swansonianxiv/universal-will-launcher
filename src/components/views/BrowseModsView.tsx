@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Search,
   Download,
@@ -8,9 +8,15 @@ import {
   ChevronRight,
   Loader2,
   AlertCircle,
-  Sparkles,
   ImageOff,
   SlidersHorizontal,
+  RefreshCw,
+  X,
+  Users,
+  Music,
+  Wrench,
+  Layers,
+  Link2,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -37,13 +43,28 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   onUpdateGameBananaId,
 }) => {
   const [modelType, setModelType] = useState<"Mod" | "Wip" | "Sound">("Mod");
-  const [sort, setSort] = useState<"recent" | "popular" | "featured" | "likes">("recent");
+  const [sort, setSort] = useState<"recent" | "popular" | "likes" | "featured" | "newest">(
+    "recent",
+  );
+  const [perPage, setPerPage] = useState<number>(18);
   const [searchInput, setSearchInput] = useState("");
   const [activeSearch, setActiveSearch] = useState("");
-  const [categoryId, setCategoryId] = useState<number | null>(null);
-  const [categories, setCategories] = useState<GameBananaCategory[]>([]);
+
+  const [allCategories, setAllCategories] = useState<GameBananaCategory[]>([]);
+  const [loadingCats, setLoadingCats] = useState(false);
+  const [rootCategoryId, setRootCategoryId] = useState<number | null>(null);
+  const [subCategoryId, setSubCategoryId] = useState<number | null>(null);
+  const [subCategoryCounts, setSubCategoryCounts] = useState<Record<number, number>>({});
+  const [subFilterQuery, setSubFilterQuery] = useState("");
+  const [quickJumpQuery, setQuickJumpQuery] = useState("");
+  const [showAllSubcats, setShowAllSubcats] = useState(false);
+
+  const [hideZerospark, setHideZerospark] = useState(false);
+  const [hideColorz, setHideColorz] = useState(false);
+
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [totalRecords, setTotalRecords] = useState(0);
   const [records, setRecords] = useState<GameBananaModSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,22 +73,94 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   const [manualGbId, setManualGbId] = useState("");
 
   const gbId = activeGame?.gamebananaId ?? null;
+  const isSparkingZero = gbId === 21179;
 
   useEffect(() => {
     setPage(1);
-    setCategoryId(null);
-    setSearchInput("");
-    setActiveSearch("");
-    setCategories([]);
+    setRootCategoryId(null);
+    setSubCategoryId(null);
+    setSubFilterQuery("");
+    setQuickJumpQuery("");
+    setShowAllSubcats(false);
+    setSubCategoryCounts({});
+    setAllCategories([]);
   }, [activeGame?.id, modelType]);
 
-  useEffect(() => {
+  const loadCategories = useCallback(async () => {
     if (!gbId) return;
-    api
-      .gbFetchCategories(gbId, modelType)
-      .then(setCategories)
-      .catch(() => setCategories([]));
+    setLoadingCats(true);
+    try {
+      const cats = await api.gbFetchCategories(gbId, modelType);
+      setAllCategories(cats);
+    } catch {
+      setAllCategories([]);
+    } finally {
+      setLoadingCats(false);
+    }
   }, [gbId, modelType]);
+
+  useEffect(() => {
+    loadCategories();
+  }, [loadCategories]);
+
+  useEffect(() => {
+    if (!rootCategoryId) {
+      setSubCategoryCounts({});
+      return;
+    }
+    api
+      .gbFetchSubcategoryCounts(modelType, rootCategoryId)
+      .then((counts) => {
+        const parsed: Record<number, number> = {};
+        for (const [k, v] of Object.entries(counts)) {
+          parsed[Number(k)] = v;
+        }
+        setSubCategoryCounts(parsed);
+      })
+      .catch(() => setSubCategoryCounts({}));
+  }, [rootCategoryId, modelType]);
+
+  const rootCategories = useMemo(
+    () => allCategories.filter((c) => c.parentId === 0),
+    [allCategories],
+  );
+
+  const categoryById = useMemo(() => {
+    const map = new Map<number, GameBananaCategory>();
+    for (const c of allCategories) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [allCategories]);
+
+  const subCategoriesForSelectedRoot = useMemo(() => {
+    if (!rootCategoryId) return [];
+    const list = allCategories.filter((c) => c.parentId === rootCategoryId);
+    const q = subFilterQuery.trim().toLowerCase();
+    const filtered = q ? list.filter((c) => c.name.toLowerCase().includes(q)) : list;
+    return filtered.sort((a, b) => a.name.localeCompare(b.name));
+  }, [allCategories, rootCategoryId, subFilterQuery]);
+
+  const allChildCategories = useMemo(() => {
+    return allCategories
+      .filter((c) => c.parentId !== 0)
+      .map((c) => ({
+        ...c,
+        parentName: categoryById.get(c.parentId)?.name ?? "Category",
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [allCategories, categoryById]);
+
+  const quickJumpMatches = useMemo(() => {
+    const q = quickJumpQuery.trim().toLowerCase();
+    if (!q) return [];
+    return allChildCategories
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) || c.parentName.toLowerCase().includes(q),
+      )
+      .slice(0, 12);
+  }, [allChildCategories, quickJumpQuery]);
 
   const loadFeed = useCallback(async () => {
     if (!gbId) return;
@@ -79,19 +172,36 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         modelType,
         sort,
         page,
-        perPage: 18,
+        perPage,
         search: activeSearch.trim() || null,
-        categoryId,
+        categoryId: rootCategoryId,
+        subCategoryId,
         includeNsfw: settings.showNsfwMods,
+        hideZerospark: isSparkingZero ? hideZerospark : false,
+        hideColorz: isSparkingZero ? hideColorz : false,
       });
       setRecords(res.records);
       setTotalPages(res.totalPages);
+      setTotalRecords(res.totalRecords);
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
     }
-  }, [gbId, modelType, sort, page, activeSearch, categoryId, settings.showNsfwMods]);
+  }, [
+    gbId,
+    modelType,
+    sort,
+    page,
+    perPage,
+    activeSearch,
+    rootCategoryId,
+    subCategoryId,
+    settings.showNsfwMods,
+    isSparkingZero,
+    hideZerospark,
+    hideColorz,
+  ]);
 
   useEffect(() => {
     loadFeed();
@@ -100,22 +210,22 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   if (!activeGame) {
     return (
       <div className="h-full flex items-center justify-center p-8 text-sm text-[var(--text-muted)]">
-        Select or add a game first to browse GameBanana mods.
+        Select or add a game to browse GameBanana
       </div>
     );
   }
 
   if (!gbId) {
     return (
-      <div className="h-full flex items-center justify-center p-8">
-        <div className="max-w-md w-full rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 text-center space-y-4">
-          <Sparkles className="w-10 h-10 mx-auto text-[var(--accent-primary)]" />
-          <div>
-            <h3 className="text-base font-bold text-[var(--text-primary)]">
-              Link a GameBanana Game ID
+      <div className="h-full flex items-center justify-center p-8 view-enter">
+        <div className="max-w-md w-full rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 space-y-4">
+          <div className="space-y-1.5">
+            <Link2 className="w-5 h-5 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <h3 className="text-base font-medium text-[var(--text-primary)]">
+              Link a GameBanana game ID
             </h3>
-            <p className="text-xs text-[var(--text-muted)] mt-1.5">
-              <span className="text-[var(--text-primary)] font-semibold">{activeGame.name}</span> doesn't have a GameBanana Game ID set yet. Enter its GameBanana Game ID (from the game's URL, e.g. <code className="font-mono">gamebanana.com/games/21179</code>) to browse mods directly.
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              {activeGame.name} has no GameBanana ID set yet. Enter the numeric ID from its GameBanana URL (for example, <code className="font-mono">gamebanana.com/games/11534</code>).
             </p>
           </div>
           <form
@@ -133,12 +243,12 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
               type="text"
               value={manualGbId}
               onChange={(e) => setManualGbId(e.target.value)}
-              placeholder="GameBanana Game ID (e.g. 21179)"
-              className="flex-1 px-3 py-2 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              placeholder="GameBanana ID"
+              className="flex-1 h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
             />
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white cursor-pointer"
+              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-medium text-white transition-colors duration-150 cursor-pointer"
             >
               Link
             </button>
@@ -170,146 +280,464 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
     }
   };
 
+  const handleRefreshAll = async () => {
+    await api.gbClearCache();
+    await loadCategories();
+    await loadFeed();
+  };
+
+  const selectedRootObj = rootCategoryId ? categoryById.get(rootCategoryId) : null;
+  const selectedSubObj = subCategoryId ? categoryById.get(subCategoryId) : null;
+  const visibleSubcats = showAllSubcats
+    ? subCategoriesForSelectedRoot
+    : subCategoriesForSelectedRoot.slice(0, 24);
+
   return (
-    <div className="p-6 space-y-5 max-w-7xl mx-auto">
-      {/* Search & Controls Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+    <div className="p-6 space-y-4 max-w-7xl mx-auto view-enter">
+      {/* Row 1: Search, Model Type, Sort, Per Page */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             setPage(1);
-            setCategoryId(null);
             setActiveSearch(searchInput);
           }}
-          className="flex items-center gap-2 flex-1 max-w-lg"
+          className="flex items-center gap-2 flex-1 max-w-md"
         >
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search
+              className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+              strokeWidth={1.5}
+            />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={`Search ${activeGame.shortName} mods on GameBanana...`}
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+              placeholder={
+                selectedSubObj
+                  ? `Search ${selectedSubObj.name}`
+                  : selectedRootObj
+                    ? `Search ${selectedRootObj.name}`
+                    : "Search GameBanana"
+              }
+              className="w-full h-9 pl-9 pr-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
             />
           </div>
           <button
             type="submit"
-            className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-xs font-bold text-white cursor-pointer"
+            className="h-9 px-3.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
           >
             Search
           </button>
-          {activeSearch && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput("");
-                setActiveSearch("");
-                setPage(1);
-              }}
-              className="px-3 py-2 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] cursor-pointer"
-            >
-              Clear
-            </button>
-          )}
         </form>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Type Tabs */}
-          <div className="flex rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-0.5">
-            {(["Mod", "Wip", "Sound"] as const).map((t) => (
+          <div className="flex rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-0.5">
+            {(
+              [
+                ["Mod", "Mods", <Layers key="m" className="w-4 h-4" strokeWidth={1.5} />],
+                ["Sound", "Sounds", <Music key="s" className="w-4 h-4" strokeWidth={1.5} />],
+                ["Wip", "WiPs", <Wrench key="w" className="w-4 h-4" strokeWidth={1.5} />],
+              ] as const
+            ).map(([t, label, icon]) => (
               <button
                 key={t}
                 onClick={() => setModelType(t)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`h-8 px-3 rounded-md flex items-center gap-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
                   modelType === t
-                    ? "bg-[var(--accent-primary)] text-white"
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {t === "Mod" ? "Mods" : t === "Wip" ? "WiPs" : "Sounds"}
+                <span className={modelType === t ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}>
+                  {icon}
+                </span>
+                <span>{label}</span>
               </button>
             ))}
           </div>
 
-          {/* Sort Dropdown */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+          <div className="h-9 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
             <select
               value={sort}
               onChange={(e) => {
                 setSort(e.target.value as typeof sort);
                 setPage(1);
               }}
-              className="bg-transparent text-xs font-medium text-[var(--text-primary)] focus:outline-none cursor-pointer"
+              className="bg-transparent text-xs text-[var(--text-primary)] focus:outline-none cursor-pointer"
             >
-              <option value="recent" className="bg-[var(--bg-surface)]">Recently Updated</option>
-              <option value="popular" className="bg-[var(--bg-surface)]">Most Downloaded</option>
-              <option value="likes" className="bg-[var(--bg-surface)]">Most Liked</option>
+              <option value="recent" className="bg-[var(--bg-surface)]">Recently updated</option>
+              <option value="newest" className="bg-[var(--bg-surface)]">Newest</option>
+              <option value="popular" className="bg-[var(--bg-surface)]">Most downloaded</option>
+              <option value="likes" className="bg-[var(--bg-surface)]">Most liked</option>
               <option value="featured" className="bg-[var(--bg-surface)]">Featured</option>
             </select>
           </div>
+
+          <select
+            value={perPage}
+            onChange={(e) => {
+              setPerPage(Number(e.target.value));
+              setPage(1);
+            }}
+            title="Results per page"
+            className="h-9 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-mono tabular-nums text-[var(--text-primary)] focus:outline-none cursor-pointer"
+          >
+            <option value={18} className="bg-[var(--bg-surface)]">18 / pg</option>
+            <option value={30} className="bg-[var(--bg-surface)]">30 / pg</option>
+            <option value={50} className="bg-[var(--bg-surface)]">50 / pg</option>
+          </select>
+
+          <button
+            onClick={handleRefreshAll}
+            title="Refresh feed and categories"
+            className="w-9 h-9 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${loading || loadingCats ? "animate-spin" : ""}`}
+              strokeWidth={1.5}
+            />
+          </button>
         </div>
       </div>
 
-      {/* Category Chips */}
-      {categories.length > 0 && !activeSearch && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Row 2: Categories & Characters */}
+      <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] tabular-nums">
+            <span>Categories</span>
+            {loadingCats && (
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
+            )}
+            {!loadingCats && allChildCategories.length > 0 && (
+              <span className="font-mono text-[var(--text-muted)]">
+                {rootCategories.length} groups · {allChildCategories.length} characters
+              </span>
+            )}
+          </div>
+
+          {allChildCategories.length > 0 && (
+            <div className="relative w-full sm:w-64">
+              <Users
+                className="w-4 h-4 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={quickJumpQuery}
+                onChange={(e) => setQuickJumpQuery(e.target.value)}
+                placeholder="Jump to character"
+                className="w-full h-8 pl-8 pr-7 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+              />
+              {quickJumpQuery && (
+                <button
+                  onClick={() => setQuickJumpQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              )}
+
+              {quickJumpMatches.length > 0 && (
+                <div className="absolute right-0 mt-1.5 w-full sm:w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] p-1 z-40">
+                  {quickJumpMatches.map((c) => (
+                    <button
+                      key={c.id}
+                      onClick={() => {
+                        setRootCategoryId(c.parentId);
+                        setSubCategoryId(c.id);
+                        setQuickJumpQuery("");
+                        setPage(1);
+                      }}
+                      className="w-full h-8 px-2.5 rounded-lg text-left text-xs hover:bg-[var(--bg-elevated)] flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {c.iconUrl && (
+                          <img
+                            src={c.iconUrl}
+                            alt=""
+                            className="w-4 h-4 rounded-sm object-contain shrink-0"
+                          />
+                        )}
+                        <span className="font-medium text-[var(--text-primary)] truncate">
+                          {c.name}
+                        </span>
+                      </span>
+                      <span className="text-xs text-[var(--text-muted)] shrink-0">
+                        {c.parentName}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Root Category Chips */}
+        <div className="flex items-center gap-1.5 flex-wrap tabular-nums">
           <button
             onClick={() => {
-              setCategoryId(null);
+              setRootCategoryId(null);
+              setSubCategoryId(null);
+              setSubFilterQuery("");
               setPage(1);
             }}
-            className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 transition-colors cursor-pointer ${
-              categoryId === null
-                ? "bg-[var(--accent-primary)] text-white"
-                : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
+            className={`h-8 px-3 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer ${
+              rootCategoryId === null
+                ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--accent-indicator)]"
+                : "bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
             }`}
           >
-            All Categories
+            All
           </button>
-          {categories.slice(0, 14).map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => {
-                setCategoryId(cat.id);
-                setPage(1);
-              }}
-              className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 transition-colors cursor-pointer ${
-                categoryId === cat.id
-                  ? "bg-[var(--accent-primary)] text-white"
-                  : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
-              }`}
-            >
-              {cat.name}
-            </button>
-          ))}
+
+          {rootCategories.map((cat) => {
+            const active = rootCategoryId === cat.id;
+            return (
+              <button
+                key={cat.id}
+                onClick={() => {
+                  setRootCategoryId(cat.id);
+                  setSubCategoryId(null);
+                  setSubFilterQuery("");
+                  setShowAllSubcats(false);
+                  setPage(1);
+                }}
+                className={`h-8 px-3 rounded-md flex items-center gap-2 text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                  active
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--accent-indicator)]"
+                    : "bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                }`}
+              >
+                {cat.iconUrl && (
+                  <img
+                    src={cat.iconUrl}
+                    alt=""
+                    className="w-4 h-4 object-contain rounded-sm"
+                  />
+                )}
+                <span>{cat.name}</span>
+                {cat.itemCount > 0 && (
+                  <span className="font-mono text-[var(--text-muted)]">
+                    {formatCompactNumber(cat.itemCount)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
-      )}
+
+        {/* Subcategory / Character Picker */}
+        {selectedRootObj && allCategories.some((c) => c.parentId === selectedRootObj.id) && (
+          <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs font-medium text-[var(--text-muted)]">
+                {selectedRootObj.name} · Character or subcategory
+              </div>
+
+              {allCategories.filter((c) => c.parentId === selectedRootObj.id).length > 8 && (
+                <div className="relative w-full sm:w-56">
+                  <Search
+                    className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2"
+                    strokeWidth={1.5}
+                  />
+                  <input
+                    type="text"
+                    value={subFilterQuery}
+                    onChange={(e) => setSubFilterQuery(e.target.value)}
+                    placeholder="Filter list"
+                    className="w-full h-8 pl-8 pr-6 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                  />
+                  {subFilterQuery && (
+                    <button
+                      onClick={() => setSubFilterQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap tabular-nums">
+              <button
+                onClick={() => {
+                  setSubCategoryId(null);
+                  setPage(1);
+                }}
+                className={`h-8 px-2.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                  subCategoryId === null
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                    : "bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                }`}
+              >
+                All {selectedRootObj.name}
+              </button>
+
+              {visibleSubcats.map((sub) => {
+                const active = subCategoryId === sub.id;
+                const count = subCategoryCounts[sub.id] ?? sub.itemCount;
+                return (
+                  <button
+                    key={sub.id}
+                    onClick={() => {
+                      setSubCategoryId(sub.id);
+                      setPage(1);
+                    }}
+                    className={`h-8 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                      active
+                        ? "bg-[var(--accent-primary)] text-white"
+                        : "bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                    }`}
+                  >
+                    {sub.iconUrl && (
+                      <img
+                        src={sub.iconUrl}
+                        alt=""
+                        className="w-4 h-4 object-contain rounded-sm"
+                      />
+                    )}
+                    <span>{sub.name}</span>
+                    {count > 0 && (
+                      <span
+                        className={`font-mono ${
+                          active ? "text-white/80" : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {formatCompactNumber(count)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {subCategoriesForSelectedRoot.length > 24 && (
+                <button
+                  onClick={() => setShowAllSubcats((v) => !v)}
+                  className="h-8 px-2.5 rounded-md text-xs font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
+                >
+                  {showAllSubcats
+                    ? "Show fewer"
+                    : `+${subCategoriesForSelectedRoot.length - 24} more`}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Active Filter Breadcrumbs & Sparking! ZERO Smart Filters */}
+        {(activeSearch || selectedRootObj || selectedSubObj || isSparkingZero) && (
+          <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3 flex-wrap text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              {selectedRootObj && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+                  <span>{selectedRootObj.name}</span>
+                  <button
+                    onClick={() => {
+                      setRootCategoryId(null);
+                      setSubCategoryId(null);
+                      setPage(1);
+                    }}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  </button>
+                </span>
+              )}
+              {selectedSubObj && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--accent-indicator)] text-[var(--text-primary)]">
+                  <span>{selectedSubObj.name}</span>
+                  <button
+                    onClick={() => {
+                      setSubCategoryId(null);
+                      setPage(1);
+                    }}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  </button>
+                </span>
+              )}
+              {activeSearch && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+                  <span>&ldquo;{activeSearch}&rdquo;</span>
+                  <button
+                    onClick={() => {
+                      setSearchInput("");
+                      setActiveSearch("");
+                      setPage(1);
+                    }}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  </button>
+                </span>
+              )}
+              {totalRecords > 0 && (
+                <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                  {formatCompactNumber(totalRecords)} results
+                </span>
+              )}
+            </div>
+
+            {isSparkingZero && (
+              <div className="flex items-center gap-4 text-xs text-[var(--text-secondary)]">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hideZerospark}
+                    onChange={(e) => {
+                      setHideZerospark(e.target.checked);
+                      setPage(1);
+                    }}
+                    className="accent-[var(--accent-primary)] cursor-pointer"
+                  />
+                  <span>Hide ZeroSpark JSON</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hideColorz}
+                    onChange={(e) => {
+                      setHideColorz(e.target.checked);
+                      setPage(1);
+                    }}
+                    className="accent-[var(--accent-primary)] cursor-pointer"
+                  />
+                  <span>Hide DBColorZ</span>
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Error State */}
       {error && (
-        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 flex items-center justify-between gap-3 text-xs text-red-300">
+        <div className="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--danger)]/35 flex items-center justify-between gap-3 text-xs text-[var(--danger)]">
           <span className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+            <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} />
             <span>{error}</span>
           </span>
           <button
             onClick={loadFeed}
-            className="px-3 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-white font-semibold cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium cursor-pointer"
           >
             Retry
           </button>
         </div>
       )}
 
-      {/* Loading / Grid */}
+      {/* Loading / Mod Artwork Grid (Product Moment #1) */}
       {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {Array.from({ length: 9 }).map((_, idx) => (
             <div
               key={idx}
-              className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden animate-pulse"
+              className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden"
             >
               <div className="aspect-video bg-[var(--bg-elevated)]" />
               <div className="p-4 space-y-2.5">
@@ -320,8 +748,13 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
           ))}
         </div>
       ) : records.length === 0 ? (
-        <div className="py-16 text-center text-sm text-[var(--text-muted)]">
-          No mods found matching your criteria.
+        <div className="py-16 text-center space-y-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+          <div className="text-sm font-medium text-[var(--text-primary)]">
+            No {modelType.toLowerCase()}s found
+          </div>
+          <p className="text-xs text-[var(--text-muted)]">
+            Clear your search or switch category and character filters.
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -330,55 +763,55 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
             return (
               <div
                 key={`${mod.modelType}-${mod.id}`}
-                className="group rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50 overflow-hidden flex flex-col transition-all hover:shadow-[0_8px_28px_-12px_var(--accent-glow)]"
+                className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] overflow-hidden flex flex-col transition-colors duration-150"
               >
-                {/* Thumbnail */}
+                {/* Mod Artwork Thumbnail */}
                 <div
                   onClick={() => setSelectedMod(mod)}
-                  className="relative aspect-video bg-[var(--bg-base)] overflow-hidden cursor-pointer"
+                  className="relative aspect-video bg-[var(--bg-base)] overflow-hidden cursor-pointer border-b border-[var(--border-subtle)]"
                 >
                   {mod.previewImage ? (
                     <img
                       src={mod.previewImage}
                       alt={mod.name}
                       loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className="w-full h-full object-cover"
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-[var(--text-muted)]">
-                      <ImageOff className="w-8 h-8 opacity-40" />
+                      <ImageOff className="w-6 h-6" strokeWidth={1.5} />
                     </div>
                   )}
 
-                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                    <span className="px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-sm text-[10px] font-semibold text-sky-300 border border-white/10">
+                  <div className="absolute top-2 left-2 flex items-center gap-1.5 max-w-[85%]">
+                    <span className="px-2 py-0.5 rounded bg-black/75 text-xs text-[var(--text-primary)] truncate">
                       {mod.category}
                     </span>
                     {mod.isNsfw && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-red-600/90 text-[10px] font-bold text-white">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-xs font-medium text-white shrink-0">
                         NSFW
                       </span>
                     )}
                   </div>
 
                   {mod.dateUpdated > 0 && (
-                    <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/70 text-[10px] text-slate-200">
+                    <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-xs font-mono text-[var(--text-secondary)]">
                       {formatRelativeUnix(mod.dateUpdated)}
                     </span>
                   )}
                 </div>
 
-                {/* Body */}
+                {/* Card Body */}
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                   <div>
                     <h3
                       onClick={() => setSelectedMod(mod)}
-                      className="text-sm font-bold text-[var(--text-primary)] line-clamp-1 hover:text-[var(--accent-primary)] cursor-pointer"
+                      className="text-sm font-medium text-[var(--text-primary)] line-clamp-1 hover:text-[var(--accent-text)] transition-colors duration-150 cursor-pointer"
                     >
                       {mod.name}
                     </h3>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-                      by <span className="text-[var(--text-secondary)]">{mod.author}</span>
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
+                      {mod.author}
                     </div>
                     {mod.description && (
                       <p className="text-xs text-[var(--text-secondary)] mt-2 line-clamp-2 leading-relaxed">
@@ -387,18 +820,18 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                     )}
                   </div>
 
-                  <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+                  <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[var(--text-muted)]">
                       <span className="flex items-center gap-1">
-                        <Download className="w-3 h-3" />
+                        <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
                         {formatCompactNumber(mod.downloads)}
                       </span>
                       <span className="flex items-center gap-1">
-                        <Heart className="w-3 h-3" />
+                        <Heart className="w-3.5 h-3.5" strokeWidth={1.5} />
                         {formatCompactNumber(mod.likes)}
                       </span>
                       <span className="flex items-center gap-1">
-                        <Eye className="w-3 h-3" />
+                        <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />
                         {formatCompactNumber(mod.views)}
                       </span>
                     </div>
@@ -406,19 +839,19 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                     <button
                       disabled={mod.files.length === 0 || installingFileId !== null}
                       onClick={() => handleQuickInstall(mod)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[11px] font-bold text-white disabled:opacity-40 cursor-pointer"
+                      className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-1.5 text-xs font-medium text-white disabled:opacity-40 transition-[background-color,transform] duration-150 cursor-pointer tabular-nums"
                     >
                       {busy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
                       ) : (
-                        <Download className="w-3.5 h-3.5" />
+                        <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
                       )}
                       <span>
                         {mod.files.length > 1
                           ? `Files (${mod.files.length})`
                           : mod.files.length === 1
                             ? "Install"
-                            : "No Files"}
+                            : "No files"}
                       </span>
                     </button>
                   </div>
@@ -431,25 +864,25 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
       {/* Pagination */}
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-3 pt-2">
+        <div className="flex items-center justify-center gap-3 pt-2 tabular-nums">
           <button
             disabled={page <= 1 || loading}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-40 transition-colors duration-150 cursor-pointer"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
             <span>Previous</span>
           </button>
-          <span className="text-xs font-semibold text-[var(--text-secondary)]">
-            Page {page} of {totalPages}
+          <span className="text-xs font-mono text-[var(--text-secondary)]">
+            {page} / {totalPages}
           </span>
           <button
             disabled={page >= totalPages || loading}
             onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-40 transition-colors duration-150 cursor-pointer"
           >
             <span>Next</span>
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
       )}
