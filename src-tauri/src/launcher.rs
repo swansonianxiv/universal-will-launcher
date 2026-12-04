@@ -4,12 +4,86 @@ use crate::models::{
 };
 use crate::mods::{clean_deployed_mods, deploy_mods};
 use crate::steam::{discover_steam_roots, parse_steam_library_folders};
+use crate::storage::app_data_dir;
 use regex::Regex;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
 use walkdir::WalkDir;
+
+/// Environment variables injected by AppImage/linuxdeploy AppRun that break
+/// external host binaries (`steam`, `proton`, `xdg-open`, `7z`, `unrar`) if inherited.
+const APPIMAGE_POLLUTED_ENVS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "APPDIR",
+    "APPIMAGE",
+    "OWD",
+    "GTK_PATH",
+    "GIO_MODULE_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GSETTINGS_SCHEMA_DIR",
+    "QT_PLUGIN_PATH",
+    "QML2_IMPORT_PATH",
+    "PERLLIB",
+    "PYTHONHOME",
+    "PYTHONPATH",
+];
+
+/// Build a `Command` for launching an external host process with AppImage runtime
+/// library overrides scrubbed so Steam, Proton, and system tools use host libraries.
+pub fn clean_external_command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    for key in APPIMAGE_POLLUTED_ENVS {
+        cmd.env_remove(key);
+    }
+    if let Ok(orig_ld) = std::env::var("APPIMAGE_ORIG_LD_LIBRARY_PATH") {
+        if !orig_ld.is_empty() {
+            cmd.env("LD_LIBRARY_PATH", orig_ld);
+        }
+    }
+    cmd
+}
+
+/// Fast zero-spawn PATH lookup for an executable binary on Linux.
+pub fn find_in_path(binary: &str) -> Option<PathBuf> {
+    let is_exec = |p: &Path| -> bool {
+        if !p.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            p.metadata()
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    };
+
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(binary);
+            if is_exec(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    for fallback in ["/usr/bin", "/usr/local/bin"] {
+        let candidate = Path::new(fallback).join(binary);
+        if is_exec(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
 
 /// Known Windows DLL hooks/proxies dropped into Binaries/Win64 by UE4SS, ASI loaders,
 /// UTOC sig bypasses, resolution fixes, and audio hooks.
@@ -22,9 +96,6 @@ const KNOWN_HOOK_DLLS: &[&str] = &[
     "xapofx1_5",
     "sensapi",
     "xinput1_3",
-    "xinput1_4",
-    "opengl32",
-    "dxgi",
 ];
 
 /// Scan the game's Binaries/Win64 directory for known mod hook/proxy DLLs.
@@ -263,17 +334,45 @@ fn parse_compat_tool_mapping(vdf: &str, app_id: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn find_steam_cli() -> Option<(&'static str, Vec<&'static str>)> {
-    if Command::new("steam").arg("--version").output().is_ok() {
-        return Some(("steam", vec![]));
+fn find_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
+    if let Some(steam_bin) = find_in_path("steam") {
+        return Some((steam_bin, vec![]));
     }
-    // Check Flatpak Steam
-    if let Ok(out) = Command::new("flatpak")
-        .args(["info", "com.valvesoftware.Steam"])
-        .output()
-    {
-        if out.status.success() {
-            return Some(("flatpak", vec!["run", "com.valvesoftware.Steam"]));
+    // Check Flatpak Steam without spawning slow probes
+    let mut flatpak_exports = vec![PathBuf::from(
+        "/var/lib/flatpak/exports/bin/com.valvesoftware.Steam",
+    )];
+    if let Some(home) = dirs::home_dir() {
+        flatpak_exports.push(home.join(".local/share/flatpak/exports/bin/com.valvesoftware.Steam"));
+    }
+    for exp in flatpak_exports {
+        if exp.is_file() {
+            if let Some(fp) = find_in_path("flatpak") {
+                return Some((fp, vec!["run", "com.valvesoftware.Steam"]));
+            }
+            return Some((exp, vec![]));
+        }
+    }
+    None
+}
+
+/// Locate Valve's Steam Linux Runtime 3.0 (sniper) `_v2-entry-point` needed by Proton 8/9/10/Experimental.
+fn find_steam_sniper_entry_point(steam_root: &Path, custom_steam_roots: &[String]) -> Option<PathBuf> {
+    let mut roots = vec![steam_root.to_path_buf()];
+    for r in discover_steam_roots(custom_steam_roots) {
+        if !roots.contains(&r) {
+            roots.push(r);
+        }
+    }
+    for root in roots {
+        for steamapps in parse_steam_library_folders(&root) {
+            let entry = steamapps
+                .join("common")
+                .join("SteamLinuxRuntime_sniper")
+                .join("_v2-entry-point");
+            if entry.is_file() {
+                return Some(entry);
+            }
         }
     }
     None
@@ -345,13 +444,25 @@ pub fn build_steam_launch_options_line(forced_args: &[String], wine_dll_env: Opt
     parts.join(" ")
 }
 
-fn resolve_target_executable(game: &InstalledGame, modded: bool) -> Option<PathBuf> {
-    // For DBFZ modded launch, strongly prefer the EAC-nop-loaded binary if it exists
-    if modded && game.definition_id.as_deref() == Some("dbfz") {
-        if let Some(ref bin) = game.binaries_dir {
-            let eac_nop = Path::new(bin).join("RED-Win64-Shipping-eac-nop-loaded.exe");
+fn resolve_target_executable(
+    game: &InstalledGame,
+    modded: bool,
+    for_direct_proton: bool,
+) -> Option<PathBuf> {
+    if let Some(ref bin) = game.binaries_dir {
+        let bin_path = Path::new(bin);
+        // For DBFZ modded launch, strongly prefer the EAC-nop-loaded binary if it exists
+        if modded && game.definition_id.as_deref() == Some("dbfz") {
+            let eac_nop = bin_path.join("RED-Win64-Shipping-eac-nop-loaded.exe");
             if eac_nop.is_file() {
                 return Some(eac_nop);
+            }
+        }
+        // For GGST Direct Proton launch, prefer the shipping binary over the GGST.exe bootstrapper stub
+        if for_direct_proton && game.definition_id.as_deref() == Some("ggst") {
+            let shipping = bin_path.join("GGST-Win64-Shipping.exe");
+            if shipping.is_file() {
+                return Some(shipping);
             }
         }
     }
@@ -387,7 +498,7 @@ pub fn compute_modded_launch_plan(
         .as_ref()
         .map(|p| p.compat_data.is_some())
         .unwrap_or(false)
-        && resolve_target_executable(game, true)
+        && resolve_target_executable(game, true, true)
             .map(|e| e.is_file())
             .unwrap_or(false);
 
@@ -409,7 +520,7 @@ pub fn compute_modded_launch_plan(
             )
         }
         LaunchMode::DirectProton => {
-            let exe_str = resolve_target_executable(game, true)
+            let exe_str = resolve_target_executable(game, true, true)
                 .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
                 .unwrap_or_else(|| "game.exe".into());
             let p_name = proton
@@ -428,21 +539,24 @@ pub fn compute_modded_launch_plan(
             (
                 "direct-proton".to_string(),
                 format!("{}[{}] run {}{}", env_prefix, p_name, exe_str, args_suffix),
-                "Forcing Direct Proton execution so WINEDLLOVERRIDES and mod flags apply immediately.".to_string(),
+                "Forcing Direct Proton execution (via Steam Linux Runtime Sniper / umu-run when available) so WINEDLLOVERRIDES and mod flags apply immediately.".to_string(),
             )
         }
         LaunchMode::SteamApplaunch => {
             let aid = game.steam_app_id.as_deref().unwrap_or("?");
-            let args_suffix = if forced_args.is_empty() {
-                String::new()
+            let preview = if forced_args.is_empty() || steam_localconfig_synced {
+                format!("steam steam://rungameid/{}", aid)
             } else {
-                format!(" {}", forced_args.join(" "))
+                format!("steam -applaunch {} {}", aid, forced_args.join(" "))
             };
-            (
-                "steam-applaunch".to_string(),
-                format!("steam -applaunch {}{}", aid, args_suffix),
-                "Forcing modded CLI arguments via Steam -applaunch.".to_string(),
-            )
+            let reason = if forced_args.is_empty() {
+                "Launching cleanly through Steam with your configured Proton runtime.".to_string()
+            } else if steam_localconfig_synced {
+                "Steam Launch Options are synced — launching cleanly through Steam without confirmation popups.".to_string()
+            } else {
+                "Forcing modded CLI arguments via Steam -applaunch.".to_string()
+            };
+            ("steam-applaunch".to_string(), preview, reason)
         }
         LaunchMode::Auto => {
             if let Some(ref custom) = game.custom_launch_command {
@@ -466,6 +580,7 @@ pub fn compute_modded_launch_plan(
                         proton.as_ref(),
                         has_dbfz_eac_bin,
                         can_direct_proton,
+                        steam_localconfig_synced,
                     )
                 }
             } else {
@@ -477,6 +592,7 @@ pub fn compute_modded_launch_plan(
                     proton.as_ref(),
                     has_dbfz_eac_bin,
                     can_direct_proton,
+                    steam_localconfig_synced,
                 )
             }
         }
@@ -512,6 +628,7 @@ fn auto_select_steam_or_proton(
     proton: Option<&DetectedProton>,
     has_dbfz_eac_bin: bool,
     can_direct_proton: bool,
+    steam_localconfig_synced: bool,
 ) -> (String, String, String) {
     let args_suffix = if forced_args.is_empty() {
         String::new()
@@ -519,8 +636,11 @@ fn auto_select_steam_or_proton(
         format!(" {}", forced_args.join(" "))
     };
 
-    if (has_dbfz_eac_bin || !effective_dll_overrides.is_empty()) && can_direct_proton {
-        let exe_str = resolve_target_executable(game, true)
+    // Only auto-switch to Direct Proton when DBFZ needs its offline EAC binary, or when
+    // hook DLLs are present AND Steam Launch Options are not yet synced in localconfig.vdf.
+    let needs_direct_for_dlls = !effective_dll_overrides.is_empty() && !steam_localconfig_synced;
+    if (has_dbfz_eac_bin || needs_direct_for_dlls) && can_direct_proton {
+        let exe_str = resolve_target_executable(game, true, true)
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
             .unwrap_or_else(|| "game.exe".into());
         let p_name = proton.map(|p| p.name.as_str()).unwrap_or("Proton");
@@ -530,7 +650,7 @@ fn auto_select_steam_or_proton(
         let reason = if has_dbfz_eac_bin {
             "Auto-selected Direct Proton to run DBFZ's offline EAC-bypass executable with forced flags."
         } else {
-            "Auto-selected Direct Proton because mod hook DLLs were detected in Binaries/Win64 (forces WINEDLLOVERRIDES + mod args immediately)."
+            "Auto-selected Direct Proton because mod hook DLLs were detected in Binaries/Win64 and Steam Launch Options are not synced yet."
         };
         return (
             "direct-proton".to_string(),
@@ -540,15 +660,22 @@ fn auto_select_steam_or_proton(
     }
 
     if let Some(ref aid) = game.steam_app_id {
-        let reason = if forced_args.is_empty() {
-            "Launching through Steam with your configured Proton runtime."
-        } else {
-            "Forcing required mod flags automatically via `steam -applaunch`."
-        };
+        if forced_args.is_empty() || steam_localconfig_synced {
+            let reason = if forced_args.is_empty() && effective_dll_overrides.is_empty() {
+                "Launching cleanly through Steam with your configured Proton runtime."
+            } else {
+                "Steam Launch Options are synced — launching cleanly through Steam's Proton runtime."
+            };
+            return (
+                "steam-applaunch".to_string(),
+                format!("steam steam://rungameid/{}", aid),
+                reason.to_string(),
+            );
+        }
         return (
             "steam-applaunch".to_string(),
             format!("steam -applaunch {}{}", aid, args_suffix),
-            reason.to_string(),
+            "Forcing required mod flags automatically via `steam -applaunch`.".to_string(),
         );
     }
 
@@ -579,12 +706,14 @@ pub fn sync_steam_launch_options(
         return Err("No Steam userdata/config/localconfig.vdf found.".into());
     }
 
+    static LAUNCH_OPT_RE: OnceLock<Regex> = OnceLock::new();
     let app_block_re = Regex::new(&format!(
         r#"("{}"\s*\{{)([^}}]*?)(\}})"#,
         regex::escape(app_id)
     ))
     .map_err(|e| e.to_string())?;
-    let launch_opt_re = Regex::new(r#"("LaunchOptions"\s+)"([^"]*)""#).map_err(|e| e.to_string())?;
+    let launch_opt_re = LAUNCH_OPT_RE
+        .get_or_init(|| Regex::new(r#"("LaunchOptions"\s+)"([^"]*)""#).expect("valid launch_opt regex"));
 
     let mut updated_count = 0usize;
     for cfg in &configs {
@@ -752,35 +881,56 @@ pub fn prepare_dbfz_eac_bypass(game: &InstalledGame) -> Result<String, String> {
     Ok(format!("Created {}", target.display()))
 }
 
-fn spawn_steam_applaunch(app_id: &str, args: &[String]) -> Result<String, String> {
+fn spawn_steam_applaunch(
+    app_id: &str,
+    args: &[String],
+    localconfig_synced: bool,
+) -> Result<String, String> {
+    let pass_cli_args = !args.is_empty() && !localconfig_synced;
+
     if let Some((bin, prefix_args)) = find_steam_cli() {
-        let mut cmd = Command::new(bin);
+        let mut cmd = clean_external_command(&bin);
         for p in &prefix_args {
             cmd.arg(p);
         }
-        cmd.arg("-applaunch").arg(app_id);
-        for a in args {
-            cmd.arg(a);
-        }
-        cmd.spawn()
-            .map_err(|e| format!("Failed spawning {} -applaunch {}: {}", bin, app_id, e))?;
-        let arg_display = if args.is_empty() {
-            String::new()
+        if pass_cli_args {
+            cmd.arg("-applaunch").arg(app_id);
+            for a in args {
+                cmd.arg(a);
+            }
         } else {
-            format!(" with forced args: {}", args.join(" "))
+            // Using steam://rungameid/<id> with no trailing args avoids Valve's hidden
+            // "Allow game launch with optional parameters?" modal dialog.
+            cmd.arg(format!("steam://rungameid/{}", app_id));
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .map_err(|e| format!("Failed spawning Steam ({}): {}", bin.display(), e))?;
+        return if pass_cli_args {
+            Ok(format!(
+                "Steam -applaunch {} with forced args: {}",
+                app_id,
+                args.join(" ")
+            ))
+        } else {
+            Ok(format!("Steam (App {})", app_id))
         };
-        return Ok(format!("Steam -applaunch {}{}", app_id, arg_display));
     }
 
     // Fallback to xdg-open steam://
-    let uri = if args.is_empty() {
+    let uri = if !pass_cli_args {
         format!("steam://rungameid/{}", app_id)
     } else {
         let joined = args.join(" ");
         format!("steam://run/{}//{}", app_id, urlencoding::encode(&joined))
     };
-    Command::new("xdg-open")
+    clean_external_command("xdg-open")
         .arg(&uri)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed opening Steam URI '{}': {}", uri, e))?;
     Ok(uri)
@@ -791,16 +941,49 @@ fn spawn_direct_proton(
     proton: &DetectedProton,
     forced_args: &[String],
     wine_dll_env: Option<&str>,
+    custom_steam_roots: &[String],
 ) -> Result<String, String> {
-    let exe = resolve_target_executable(game, true)
+    let exe = resolve_target_executable(game, true, true)
         .filter(|p| p.is_file())
         .ok_or_else(|| "Could not find game .exe for Direct Proton launch.".to_string())?;
     let compat_data = proton.compat_data.as_ref().ok_or_else(|| {
         "Steam compatdata prefix not found for this game. Launch the game once via Steam first to create its Proton prefix.".to_string()
     })?;
 
-    let mut cmd = Command::new(&proton.proton_bin);
-    cmd.arg("run").arg(&exe);
+    // Prefer SteamLinuxRuntime_sniper (required by Proton 8/9/10/Experimental) or umu-run,
+    // falling back to bare proton run only if neither runtime wrapper is installed.
+    let sniper = find_steam_sniper_entry_point(&proton.steam_root, custom_steam_roots);
+    let umu = if sniper.is_none() {
+        find_in_path("umu-run")
+    } else {
+        None
+    };
+
+    let (mut cmd, runtime_label) = if let Some(ref sniper_entry) = sniper {
+        let mut c = clean_external_command(sniper_entry);
+        c.arg("--verb=waitforexitandrun")
+            .arg("--")
+            .arg(&proton.proton_bin)
+            .arg("waitforexitandrun")
+            .arg(&exe);
+        (c, format!("{} via Sniper", proton.name))
+    } else if let Some(ref umu_bin) = umu {
+        let mut c = clean_external_command(umu_bin);
+        c.arg(&exe);
+        if let Some(proton_dir) = proton.proton_bin.parent() {
+            c.env("PROTONPATH", proton_dir);
+        }
+        c.env("WINEPREFIX", compat_data.join("pfx"));
+        if let Some(ref aid) = game.steam_app_id {
+            c.env("GAMEID", format!("umu-{}", aid));
+        }
+        (c, format!("{} via umu-run", proton.name))
+    } else {
+        let mut c = clean_external_command(&proton.proton_bin);
+        c.arg("run").arg(&exe);
+        (c, proton.name.clone())
+    };
+
     for a in forced_args {
         cmd.arg(a);
     }
@@ -810,6 +993,7 @@ fn spawn_direct_proton(
     cmd.env("STEAM_COMPAT_DATA_PATH", compat_data);
     cmd.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &proton.steam_root);
     if let Some(ref aid) = game.steam_app_id {
+        cmd.env("STEAM_COMPAT_APP_ID", aid);
         cmd.env("SteamAppId", aid);
         cmd.env("SteamGameId", aid);
     }
@@ -817,12 +1001,56 @@ fn spawn_direct_proton(
         cmd.env("WINEDLLOVERRIDES", dlls);
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("Failed launching via {}: {}", proton.name, e))?;
+    let log_path = app_data_dir().join("last_launch.log");
+    let stderr_cfg = fs::File::create(&log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr_cfg);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed launching via {}: {}", runtime_label, e))?;
+
+    // Catch immediate startup failures (e.g. missing runtime/libs) instead of falsely reporting success.
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(100));
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => {
+                let tail = fs::read_to_string(&log_path)
+                    .ok()
+                    .map(|s| {
+                        s.lines()
+                            .rev()
+                            .take(4)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .unwrap_or_default();
+                let detail = if tail.trim().is_empty() {
+                    format!("exited immediately with {}", status)
+                } else {
+                    format!("exited ({}): {}", status, tail.trim())
+                };
+                return Err(format!(
+                    "Direct Proton launch failed ({}). Try switching Launch Mode to 'Steam -applaunch' or syncing Steam Launch Options.",
+                    detail
+                ));
+            }
+            Ok(Some(_)) => break,
+            Ok(None) => continue,
+            Err(_) => break,
+        }
+    }
 
     Ok(format!(
         "{} ({}{})",
-        proton.name,
+        runtime_label,
         exe.file_name().unwrap_or_default().to_string_lossy(),
         if forced_args.is_empty() {
             String::new()
@@ -850,7 +1078,7 @@ pub fn launch_game(
         clean_deployed_mods(game)?;
         // Vanilla launch: clean Steam launch without forced mod args or DLL overrides
         if let Some(ref aid) = game.steam_app_id {
-            let detail = spawn_steam_applaunch(aid, &[])?;
+            let detail = spawn_steam_applaunch(aid, &[], false)?;
             return Ok(format!("Launched {} (Vanilla) via {}.", game.name, detail));
         }
     }
@@ -877,8 +1105,12 @@ pub fn launch_game(
                 }
             }
 
-            let mut cmd = Command::new("sh");
-            cmd.arg("-c").arg(&full_cmd);
+            let mut cmd = clean_external_command("sh");
+            cmd.arg("-c")
+                .arg(&full_cmd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             if modded {
                 if let Some(ref dlls) = plan.wine_dll_overrides_env {
                     cmd.env("WINEDLLOVERRIDES", dlls);
@@ -902,6 +1134,7 @@ pub fn launch_game(
                 &proton,
                 &plan.forced_args,
                 plan.wine_dll_overrides_env.as_deref(),
+                custom_steam_roots,
             )?;
             Ok(format!("Launched {} (Modded) via {}.", game.name, detail))
         }
@@ -910,7 +1143,8 @@ pub fn launch_game(
                 .steam_app_id
                 .as_deref()
                 .ok_or_else(|| "Missing Steam AppID for Steam launch.".to_string())?;
-            let detail = spawn_steam_applaunch(aid, &plan.forced_args)?;
+            let detail =
+                spawn_steam_applaunch(aid, &plan.forced_args, plan.steam_localconfig_synced)?;
             Ok(format!("Launched {} (Modded) via {}.", game.name, detail))
         }
         _ => {
@@ -922,10 +1156,13 @@ pub fn launch_game(
                             "This is a non-Steam Windows .exe. Set a Custom Launch Command in Settings (e.g., `umu-run \"...\"` or `lutris lutris:rungame/...`).".to_string()
                         );
                     }
-                    let mut cmd = Command::new(exe_path);
+                    let mut cmd = clean_external_command(exe_path);
                     for a in &plan.forced_args {
                         cmd.arg(a);
                     }
+                    cmd.stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
                     cmd.spawn()
                         .map_err(|e| format!("Failed launching executable: {}", e))?;
                     return Ok(format!("Launched {}", game.name));
@@ -976,10 +1213,10 @@ pub fn register_unverum_protocol() -> Result<ProtocolStatus, String> {
     fs::write(&desktop_path, desktop_content)
         .map_err(|e| format!("Failed writing desktop file: {}", e))?;
 
-    let _ = Command::new("xdg-mime")
+    let _ = clean_external_command("xdg-mime")
         .args(["default", "unverum-linux.desktop", "x-scheme-handler/unverum"])
         .output();
-    let _ = Command::new("update-desktop-database")
+    let _ = clean_external_command("update-desktop-database")
         .arg(&apps_dir)
         .output();
 
@@ -993,7 +1230,7 @@ pub fn check_protocol_status() -> ProtocolStatus {
         .join("unverum-linux.desktop");
     let exec_bin = resolve_app_exec_path();
 
-    let handler_output = Command::new("xdg-mime")
+    let handler_output = clean_external_command("xdg-mime")
         .args(["query", "default", "x-scheme-handler/unverum"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -1137,5 +1374,62 @@ mod tests {
         assert_eq!(plan.forced_args, vec!["-fileopenlog"]);
         assert_eq!(plan.command_preview, "steam -applaunch 2157560 -fileopenlog");
         assert_eq!(plan.steam_launch_options_line, "%command% -fileopenlog");
+    }
+
+    #[test]
+    fn ggst_launches_cleanly_via_steam_without_fileopenlog() {
+        let game = InstalledGame {
+            id: "ggst".into(),
+            definition_id: Some("ggst".into()),
+            name: "Guilty Gear -Strive-".into(),
+            short_name: "GG Strive".into(),
+            engine: "UE4".into(),
+            install_dir: "/tmp/nonexistent-ggst".into(),
+            paks_dir: "/tmp/nonexistent-ggst/RED/Content/Paks".into(),
+            mods_deploy_dir: "/tmp/nonexistent-ggst/RED/Content/Paks/~mods".into(),
+            content_dir: "/tmp/nonexistent-ggst/RED/Content".into(),
+            binaries_dir: None,
+            executable_path: None,
+            steam_app_id: Some("1384160".into()),
+            gamebanana_id: Some(11534),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: true,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+        };
+
+        let plan = compute_modded_launch_plan(&game, &[]);
+        assert_eq!(plan.effective_mode, "steam-applaunch");
+        assert!(plan.forced_args.is_empty());
+        assert_eq!(plan.command_preview, "steam steam://rungameid/1384160");
+    }
+
+    #[test]
+    fn clean_external_command_scrubs_appimage_env_vars() {
+        let cmd = clean_external_command("sh");
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k == &OsStr::new("APPIMAGE") && v.is_none()));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k == &OsStr::new("GTK_PATH") && v.is_none()));
+    }
+
+    #[test]
+    fn find_in_path_locates_standard_unix_shell() {
+        assert!(find_in_path("sh").is_some());
+        assert!(find_in_path("definitely-not-a-real-binary-xyz123").is_none());
     }
 }

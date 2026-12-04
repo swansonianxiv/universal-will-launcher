@@ -1,11 +1,12 @@
 use crate::models::{AppStateData, ModProfile, ProfileModState};
 use chrono::Utc;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 pub struct AppState {
     pub inner: Mutex<AppStateData>,
+    pub deploy_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -13,7 +14,13 @@ impl AppState {
         let data = load_state_from_disk().unwrap_or_default();
         Self {
             inner: Mutex::new(data),
+            deploy_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Acquire the state lock, recovering gracefully if a prior thread panicked.
+    pub fn lock(&self) -> MutexGuard<'_, AppStateData> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -46,10 +53,23 @@ pub fn state_file_path() -> PathBuf {
     app_data_dir().join("state.json")
 }
 
+pub fn load_state_from_path_or_backup(path: &Path) -> Option<AppStateData> {
+    if let Ok(content) = fs::read_to_string(path) {
+        if let Ok(parsed) = serde_json::from_str::<AppStateData>(&content) {
+            return Some(parsed);
+        }
+    }
+    let bak = path.with_extension("json.bak");
+    if let Ok(content) = fs::read_to_string(&bak) {
+        if let Ok(parsed) = serde_json::from_str::<AppStateData>(&content) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
 pub fn load_state_from_disk() -> Option<AppStateData> {
-    let path = state_file_path();
-    let content = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&content).ok()
+    load_state_from_path_or_backup(&state_file_path())
 }
 
 pub fn save_state_to_disk(data: &AppStateData) -> Result<(), String> {
@@ -58,9 +78,13 @@ pub fn save_state_to_disk(data: &AppStateData) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating state dir: {}", e))?;
     }
     let tmp = path.with_extension("json.tmp");
+    let bak = path.with_extension("json.bak");
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| format!("Failed serializing state: {}", e))?;
     fs::write(&tmp, json).map_err(|e| format!("Failed writing state temp file: {}", e))?;
+    if path.is_file() {
+        let _ = fs::copy(&path, &bak);
+    }
     fs::rename(&tmp, &path).map_err(|e| format!("Failed finalizing state file: {}", e))?;
     Ok(())
 }
@@ -195,4 +219,26 @@ pub fn apply_profile_to_mods(state: &mut AppStateData, game_id: &str, profile_id
         .active_profiles
         .insert(game_id.to_string(), profile_id.to_string());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovers_state_from_backup_when_primary_is_corrupted() {
+        let tmp = std::env::temp_dir().join(format!("unverum-state-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let primary = tmp.join("state.json");
+        let backup = tmp.join("state.json.bak");
+
+        let mut valid = AppStateData::default();
+        valid.settings.theme = "carbon-ice".to_string();
+        fs::write(&backup, serde_json::to_string(&valid).unwrap()).unwrap();
+        fs::write(&primary, "{ truncated corrupt json").unwrap();
+
+        let loaded = load_state_from_path_or_backup(&primary).expect("should recover from backup");
+        assert_eq!(loaded.settings.theme, "carbon-ice");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

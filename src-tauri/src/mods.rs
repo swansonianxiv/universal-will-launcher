@@ -1,3 +1,4 @@
+use crate::launcher::{clean_external_command, find_in_path};
 use crate::models::{
     DeployMode, DeployResult, InstalledGame, ModConflict, ModItem, PakFileEntry,
 };
@@ -9,8 +10,43 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::sync::OnceLock;
 use walkdir::WalkDir;
+
+/// Find a companion file (e.g. `.sig`, `.utoc`, `.ucas`) with the same stem,
+/// checking exact lowercase first and then case-insensitively on Linux filesystems.
+fn find_companion_file(base_file: &Path, target_ext: &str) -> Option<PathBuf> {
+    let direct = base_file.with_extension(target_ext);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let parent = base_file.parent()?;
+    let stem = base_file.file_stem()?.to_string_lossy();
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext_ok = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case(target_ext))
+            .unwrap_or(false);
+        if !ext_ok {
+            continue;
+        }
+        let stem_ok = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case(&stem))
+            .unwrap_or(false);
+        if stem_ok {
+            return Some(p);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnverumModJson {
@@ -107,16 +143,12 @@ pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), St
         "7z" => extract_with_7z(source, dest_dir),
         "rar" => extract_rar(source, dest_dir),
         "pak" | "utoc" | "ucas" | "sig" => {
-            // Copy the file plus any companion pak/utoc/ucas/sig with the same stem
-            let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(parent) = source.parent() {
-                for companion_ext in ["pak", "utoc", "ucas", "sig"] {
-                    let companion = parent.join(format!("{}.{}", stem, companion_ext));
-                    if companion.is_file() {
-                        if let Some(fname) = companion.file_name() {
-                            fs::copy(&companion, dest_dir.join(fname))
-                                .map_err(|e| format!("Failed copying {}: {}", fname.to_string_lossy(), e))?;
-                        }
+            // Copy the file plus any companion pak/utoc/ucas/sig with the same stem (case-insensitive)
+            for companion_ext in ["pak", "utoc", "ucas", "sig"] {
+                if let Some(companion) = find_companion_file(source, companion_ext) {
+                    if let Some(fname) = companion.file_name() {
+                        fs::copy(&companion, dest_dir.join(fname))
+                            .map_err(|e| format!("Failed copying {}: {}", fname.to_string_lossy(), e))?;
                     }
                 }
             }
@@ -160,10 +192,10 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find_7z_binary() -> Option<&'static str> {
+fn find_7z_binary() -> Option<PathBuf> {
     for bin in ["7z", "7zz", "7za"] {
-        if Command::new(bin).arg("--help").output().is_ok() {
-            return Some(bin);
+        if let Some(path) = find_in_path(bin) {
+            return Some(path);
         }
     }
     None
@@ -173,24 +205,24 @@ fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let bin = find_7z_binary().ok_or_else(|| {
         "7-Zip (7z / 7zz / 7za) was not found on PATH. Install `7zip` or `p7zip` to extract .7z archives.".to_string()
     })?;
-    let output = Command::new(bin)
+    let output = clean_external_command(&bin)
         .arg("x")
         .arg("-y")
         .arg(format!("-o{}", dest_dir.to_string_lossy()))
         .arg(archive_path)
         .output()
-        .map_err(|e| format!("Failed running {}: {}", bin, e))?;
+        .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{} extraction failed: {}", bin, stderr));
+        return Err(format!("{} extraction failed: {}", bin.display(), stderr));
     }
     Ok(())
 }
 
 fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    if Command::new("unrar").arg("--help").output().is_ok() {
-        let output = Command::new("unrar")
+    if let Some(unrar_bin) = find_in_path("unrar") {
+        let output = clean_external_command(&unrar_bin)
             .arg("x")
             .arg("-o+")
             .arg("-y")
@@ -282,9 +314,9 @@ pub fn inspect_mod_folder(
                     .unwrap_or(path)
                     .to_string_lossy()
                     .to_string();
-                let has_utoc = path.with_extension("utoc").is_file();
-                let has_ucas = path.with_extension("ucas").is_file();
-                let has_sig = path.with_extension("sig").is_file();
+                let has_utoc = find_companion_file(path, "utoc").is_some();
+                let has_ucas = find_companion_file(path, "ucas").is_some();
+                let has_sig = find_companion_file(path, "sig").is_some();
                 paks.push(PakFileEntry {
                     relative_path: rel,
                     enabled: true,
@@ -378,22 +410,24 @@ pub fn detect_conflicts(mods: &[ModItem]) -> Vec<ModConflict> {
             }
         }
 
-        // Also scan loose asset replacements (movies, splash, sound, uplugin)
-        let root = Path::new(&m.folder_path);
-        if root.is_dir() {
-            for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let ext = entry
-                    .path()
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_lowercase())
-                    .unwrap_or_default();
-                if matches!(ext.as_str(), "usm" | "mp4" | "bmp" | "awb" | "uplugin") {
-                    let fname = entry.file_name().to_string_lossy().to_lowercase();
-                    keys_for_mod.insert(format!("{}:{}", ext, fname));
+        // Only walk disk for loose asset/plugin conflicts when the mod actually contains them
+        if m.has_asset_replacements || m.has_sz_modlib {
+            let root = Path::new(&m.folder_path);
+            if root.is_dir() {
+                for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let ext = entry
+                        .path()
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_lowercase())
+                        .unwrap_or_default();
+                    if matches!(ext.as_str(), "usm" | "mp4" | "bmp" | "awb" | "uplugin") {
+                        let fname = entry.file_name().to_string_lossy().to_lowercase();
+                        keys_for_mod.insert(format!("{}:{}", ext, fname));
+                    }
                 }
             }
         }
@@ -500,6 +534,7 @@ fn place_file(src: &Path, dst: &Path, mode: &DeployMode) -> Result<(), String> {
 
 fn find_default_sig(paks_dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(paks_dir).ok()?;
+    let mut fallback: Option<PathBuf> = None;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file()
@@ -508,11 +543,18 @@ fn find_default_sig(paks_dir: &Path) -> Option<PathBuf> {
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("sig"))
                 .unwrap_or(false)
+            && path.metadata().map(|m| m.len() > 0).unwrap_or(false)
         {
-            return Some(path);
+            let fname = entry.file_name().to_string_lossy().to_lowercase();
+            if fname.starts_with("pakchunk0") {
+                return Some(path);
+            }
+            if fallback.is_none() {
+                fallback = Some(path);
+            }
         }
     }
-    None
+    fallback
 }
 
 fn restore_backups_in_dir(dir: &Path) -> usize {
@@ -566,13 +608,17 @@ fn replace_matching_assets(src_file: &Path, target_dir: &Path) -> usize {
     count
 }
 
+fn color_file_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(.*Color)(\d+)\.json$").expect("valid color regex"))
+}
+
 fn next_unique_color_path(dest_file: &Path) -> PathBuf {
     let fname = dest_file
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let re = Regex::new(r"^(.*Color)(\d+)\.json$").unwrap();
-    let Some(caps) = re.captures(&fname) else {
+    let Some(caps) = color_file_regex().captures(&fname) else {
         return dest_file.to_path_buf();
     };
     let base = &caps[1];
@@ -597,7 +643,7 @@ fn copy_dir_with_color_rename(src: &Path, dst: &Path) -> Result<(), String> {
             copy_dir_with_color_rename(&p, &target)?;
         } else {
             let fname_str = name.to_string_lossy();
-            if Regex::new(r"^.*Color\d+\.json$").unwrap().is_match(&fname_str) {
+            if color_file_regex().is_match(&fname_str) {
                 target = next_unique_color_path(&target);
             }
             fs::copy(&p, &target).map_err(|e| format!("Failed copying {}: {}", p.display(), e))?;
@@ -678,6 +724,13 @@ pub fn deploy_mods(
     if game.uses_sig && default_sig.is_none() {
         warnings.push(
             "No base .sig file found in game's Paks directory; mods without their own .sig may not load if signature checking is active.".into(),
+        );
+    }
+    if matches!(mode, DeployMode::Symlink)
+        && game.install_dir.contains(".var/app/com.valvesoftware.Steam")
+    {
+        warnings.push(
+            "Symlink deploy mode with Flatpak Steam may fail to load mods inside Steam's sandbox. Switch Deploy Mode to Copy or Hardlink in Settings.".into(),
         );
     }
 
@@ -770,21 +823,23 @@ pub fn deploy_mods(
             paks_for_this_mod += 1;
             deployed_paks += 1;
 
-            // Companion .sig (mod's own .sig or auto-copied default game .sig)
-            let src_sig = src_pak.with_extension("sig");
+            // Companion .sig (mod's own non-empty .sig or auto-copied default game .sig)
+            let src_sig = find_companion_file(&src_pak, "sig")
+                .filter(|p| p.metadata().map(|m| m.len() > 0).unwrap_or(false));
             let dst_sig = target_parent.join(format!("{}.sig", new_stem));
-            if src_sig.is_file() {
-                place_file(&src_sig, &dst_sig, mode)?;
+            if let Some(ref mod_sig) = src_sig {
+                place_file(mod_sig, &dst_sig, mode)?;
                 copied_sigs += 1;
             } else if let Some(ref game_sig) = default_sig {
                 place_file(game_sig, &dst_sig, &DeployMode::Copy)?;
                 copied_sigs += 1;
             }
 
-            // Companion .utoc & .ucas (IO Store UE4.26+ / UE5)
-            let src_utoc = src_pak.with_extension("utoc");
-            let src_ucas = src_pak.with_extension("ucas");
-            if src_utoc.is_file() && src_ucas.is_file() {
+            // Companion .utoc & .ucas (IO Store UE4.26+ / UE5, case-insensitive)
+            if let (Some(src_utoc), Some(src_ucas)) = (
+                find_companion_file(&src_pak, "utoc"),
+                find_companion_file(&src_pak, "ucas"),
+            ) {
                 let dst_utoc = target_parent.join(format!("{}.utoc", new_stem));
                 let dst_ucas = target_parent.join(format!("{}.ucas", new_stem));
                 place_file(&src_utoc, &dst_utoc, mode)?;
@@ -1064,6 +1119,69 @@ mod tests {
         assert_eq!(c2.as_deref(), Some("GUIs"));
         assert_eq!(r2.as_deref(), Some("GUIs"));
         assert_eq!(s2, None);
+    }
+
+    #[test]
+    fn handles_uppercase_companions_and_empty_sig_fallback() {
+        let tmp = std::env::temp_dir().join(format!("unverum-case-test-{}", uuid::Uuid::new_v4()));
+        let game_dir = tmp.join("Game");
+        let paks_dir = game_dir.join("RED/Content/Paks");
+        let mods_deploy_dir = paks_dir.join("~mods");
+        fs::create_dir_all(&paks_dir).unwrap();
+        fs::write(paks_dir.join("pakchunk0-WindowsNoEditor.sig"), b"VALID_GAME_SIG").unwrap();
+
+        let mod_dir = tmp.join("mods/UpperMod");
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(mod_dir.join("SolBadguy.PAK"), b"PAKDATA").unwrap();
+        fs::write(mod_dir.join("SolBadguy.SIG"), b"").unwrap(); // 0-byte broken sig -> must fall back
+        fs::write(mod_dir.join("SolBadguy.UTOC"), b"UTOC").unwrap();
+        fs::write(mod_dir.join("SolBadguy.UCAS"), b"UCAS").unwrap();
+
+        let item = inspect_mod_folder("ggst", "UpperMod", &mod_dir, 0, None, None);
+        assert_eq!(item.paks.len(), 1);
+        assert!(item.paks[0].has_utoc);
+        assert!(item.paks[0].has_ucas);
+        assert!(item.paks[0].has_sig);
+
+        let game = InstalledGame {
+            id: "ggst".into(),
+            definition_id: Some("ggst".into()),
+            name: "Guilty Gear -Strive-".into(),
+            short_name: "GG Strive".into(),
+            engine: "UE4".into(),
+            install_dir: game_dir.to_string_lossy().into(),
+            paks_dir: paks_dir.to_string_lossy().into(),
+            mods_deploy_dir: mods_deploy_dir.to_string_lossy().into(),
+            content_dir: game_dir.join("RED/Content").to_string_lossy().into(),
+            binaries_dir: None,
+            executable_path: None,
+            steam_app_id: Some("1384160".into()),
+            gamebanana_id: Some(11534),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: true,
+            uses_utoc: true,
+            supports_sz_modlib: false,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+        };
+
+        let res = deploy_mods(&game, &[item], &DeployMode::Copy).unwrap();
+        assert_eq!(res.deployed_paks, 1);
+        assert_eq!(res.copied_sigs, 1);
+        let deployed_sig = mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.sig");
+        assert_eq!(fs::read(&deployed_sig).unwrap(), b"VALID_GAME_SIG");
+        assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.utoc").is_file());
+        assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.ucas").is_file());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
 

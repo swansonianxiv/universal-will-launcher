@@ -18,6 +18,7 @@ import type {
   NavTab,
 } from "../../types";
 import { formatBytes, formatSlotIndex } from "../../lib/themes";
+import { CustomSelect } from "../CustomSelect";
 
 interface DashboardViewProps {
   activeGame: InstalledGame | null;
@@ -244,17 +245,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <h3 className="text-sm font-medium text-[var(--text-primary)]">
               Launch diagnostic
             </h3>
-            <select
-              value={activeGame.launchMode}
-              onChange={(e) => onChangeLaunchMode(e.target.value as LaunchMode)}
+            <CustomSelect
+              size="sm"
+              align="right"
               title="Modded launch strategy"
-              className="h-8 px-2.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indicator)] cursor-pointer"
-            >
-              <option value="auto" className="bg-[var(--bg-surface)]">Auto</option>
-              <option value="steamApplaunch" className="bg-[var(--bg-surface)]">Steam -applaunch</option>
-              <option value="directProton" className="bg-[var(--bg-surface)]">Direct Proton</option>
-              <option value="customCommand" className="bg-[var(--bg-surface)]">Custom command</option>
-            </select>
+              value={activeGame.launchMode}
+              onChange={(v) => onChangeLaunchMode(v as LaunchMode)}
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "steamApplaunch", label: "Steam -applaunch" },
+                { value: "directProton", label: "Direct Proton" },
+                { value: "customCommand", label: "Custom command" },
+              ]}
+            />
           </div>
 
           {/* Terminal-Grade Forced Command Readout (Product Moment) */}

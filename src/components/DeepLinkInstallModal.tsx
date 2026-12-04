@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X, Download, Link2, Loader2 } from "lucide-react";
 import type { DeepLinkResolved, InstalledGame } from "../types";
 import { formatBytes } from "../lib/themes";
+import { CustomSelect } from "./CustomSelect";
 
 interface DeepLinkInstallModalProps {
   resolved: DeepLinkResolved | null;
@@ -40,8 +42,13 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+  return createPortal(
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
+    >
       <div className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
@@ -89,17 +96,15 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
                 Add or detect a game before installing mods
               </div>
             ) : (
-              <select
+              <CustomSelect
+                fullWidth
                 value={selectedGameId}
-                onChange={(e) => setSelectedGameId(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indicator)]"
-              >
-                {games.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} ({g.engine})
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedGameId}
+                options={games.map((g) => ({
+                  value: g.id,
+                  label: `${g.name} (${g.engine})`,
+                }))}
+              />
             )}
           </div>
         </div>
@@ -125,6 +130,7 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

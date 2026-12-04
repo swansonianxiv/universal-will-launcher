@@ -7,7 +7,7 @@ use crate::models::{
     GameHealthStatus, InstalledGame, LaunchMode, ModConflict, ModItem, ModProfile, ProtocolStatus,
 };
 use crate::mods::{
-    self, clean_deployed_mods, deploy_mods, detect_conflicts, extract_or_import_source,
+    clean_deployed_mods, deploy_mods, detect_conflicts, extract_or_import_source,
     inspect_mod_folder, split_category_parts, unique_mod_destination, write_mod_metadata_json,
     UnverumModJson,
 };
@@ -20,8 +20,8 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,8 +71,15 @@ fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<Installed
         }
     }
 
-    // Backfill required_mod_args on previously saved games that predate this upgrade
+    // Backfill required_mod_args on previously saved games, and migrate old GGST default
+    // (`-fileopenlog` caused Steam optional-parameter prompts & Proton launch issues on Strive).
     for g in existing.iter_mut() {
+        if g.definition_id.as_deref() == Some("ggst")
+            && g.required_mod_args.len() == 1
+            && g.required_mod_args[0].eq_ignore_ascii_case("-fileopenlog")
+        {
+            g.required_mod_args.clear();
+        }
         if g.required_mod_args.is_empty() {
             if let Some(ref def_id) = g.definition_id {
                 if let Some(def) = find_definition_by_id(def_id) {
@@ -101,13 +108,28 @@ fn backfill_mod_categories(mods: &mut [ModItem]) {
 }
 
 #[tauri::command]
-pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
+    let (custom_steam_roots, custom_scan_dirs) = {
+        let data = state.lock();
+        (
+            data.settings.custom_steam_roots.clone(),
+            data.settings.custom_scan_dirs.clone(),
+        )
+    };
 
-    let scanned = steam::scan_all_games(
-        &data.settings.custom_steam_roots,
-        &data.settings.custom_scan_dirs,
-    );
+    let (scanned, steam_roots, protocol_status) = tauri::async_runtime::spawn_blocking(move || {
+        let scanned = steam::scan_all_games(&custom_steam_roots, &custom_scan_dirs);
+        let steam_roots: Vec<String> = steam::discover_steam_roots(&custom_steam_roots)
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let protocol_status = launcher::check_protocol_status();
+        (scanned, steam_roots, protocol_status)
+    })
+    .await
+    .map_err(|e| format!("Bootstrap scan task failed: {}", e))?;
+
+    let mut data = state.lock();
     merge_scanned_games(&mut data.games, scanned);
     backfill_mod_categories(&mut data.mods);
 
@@ -127,29 +149,34 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayloa
 
     let _ = save_state_to_disk(&data);
 
-    let steam_roots = steam::discover_steam_roots(&data.settings.custom_steam_roots)
-        .into_iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-
     Ok(BootstrapPayload {
         catalog: builtin_game_catalog(),
         games: data.games.clone(),
         mods: data.mods.clone(),
         profiles: data.profiles.clone(),
         settings: data.settings.clone(),
-        protocol_status: launcher::check_protocol_status(),
+        protocol_status,
         detected_steam_roots: steam_roots,
     })
 }
 
 #[tauri::command]
-pub fn scan_games(state: State<'_, AppState>) -> Result<Vec<InstalledGame>, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let scanned = steam::scan_all_games(
-        &data.settings.custom_steam_roots,
-        &data.settings.custom_scan_dirs,
-    );
+pub async fn scan_games(state: State<'_, AppState>) -> Result<Vec<InstalledGame>, String> {
+    let (custom_steam_roots, custom_scan_dirs) = {
+        let data = state.lock();
+        (
+            data.settings.custom_steam_roots.clone(),
+            data.settings.custom_scan_dirs.clone(),
+        )
+    };
+
+    let scanned = tauri::async_runtime::spawn_blocking(move || {
+        steam::scan_all_games(&custom_steam_roots, &custom_scan_dirs)
+    })
+    .await
+    .map_err(|e| format!("Game scan task failed: {}", e))?;
+
+    let mut data = state.lock();
     merge_scanned_games(&mut data.games, scanned);
     let game_ids: Vec<String> = data.games.iter().map(|g| g.id.clone()).collect();
     for gid in &game_ids {
@@ -163,21 +190,25 @@ pub fn scan_games(state: State<'_, AppState>) -> Result<Vec<InstalledGame>, Stri
 }
 
 #[tauri::command]
-pub fn add_custom_game(
+pub async fn add_custom_game(
     state: State<'_, AppState>,
     directory: String,
     definition_id: Option<String>,
     custom_name: Option<String>,
     gamebanana_id: Option<u64>,
 ) -> Result<InstalledGame, String> {
-    let game = steam::inspect_single_game_directory(
-        &directory,
-        definition_id.as_deref(),
-        custom_name,
-        gamebanana_id,
-    )?;
+    let game = tauri::async_runtime::spawn_blocking(move || {
+        steam::inspect_single_game_directory(
+            &directory,
+            definition_id.as_deref(),
+            custom_name,
+            gamebanana_id,
+        )
+    })
+    .await
+    .map_err(|e| format!("Directory inspection failed: {}", e))??;
 
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     if let Some(pos) = data
         .games
         .iter()
@@ -198,7 +229,7 @@ pub fn remove_game(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<Vec<InstalledGame>, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     data.games.retain(|g| g.id != game_id);
     if data.settings.selected_game_id.as_deref() == Some(&game_id) {
         data.settings.selected_game_id = data.games.first().map(|g| g.id.clone());
@@ -219,7 +250,7 @@ pub fn update_game_settings(
     required_mod_args: Option<Vec<String>>,
     required_dll_overrides: Option<Vec<String>>,
 ) -> Result<InstalledGame, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let game = data
         .games
         .iter_mut()
@@ -254,82 +285,117 @@ pub fn update_game_settings(
 }
 
 #[tauri::command]
-pub fn get_game_health(
+pub async fn get_game_health(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<GameHealthStatus, String> {
-    let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let game = data
-        .games
-        .iter()
-        .find(|g| g.id == game_id)
-        .ok_or_else(|| "Game not found".to_string())?;
-    Ok(launcher::inspect_game_health(
-        game,
-        &data.settings.custom_steam_roots,
-    ))
+    let (game, steam_roots) = {
+        let data = state.lock();
+        let game = data
+            .games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?;
+        (game, data.settings.custom_steam_roots.clone())
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher::inspect_game_health(&game, &steam_roots)
+    })
+    .await
+    .map_err(|e| format!("Health check failed: {}", e))
 }
 
 #[tauri::command]
-pub fn sync_steam_launch_options_cmd(
+pub async fn sync_steam_launch_options_cmd(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<String, String> {
-    let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let game = data
-        .games
-        .iter()
-        .find(|g| g.id == game_id)
-        .ok_or_else(|| "Game not found".to_string())?;
-    launcher::sync_steam_launch_options(game, &data.settings.custom_steam_roots)
+    let (game, steam_roots) = {
+        let data = state.lock();
+        let game = data
+            .games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?;
+        (game, data.settings.custom_steam_roots.clone())
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher::sync_steam_launch_options(&game, &steam_roots)
+    })
+    .await
+    .map_err(|e| format!("Steam sync task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn prepare_dbfz_eac(state: State<'_, AppState>, game_id: String) -> Result<String, String> {
-    let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let game = data
-        .games
-        .iter()
-        .find(|g| g.id == game_id)
-        .ok_or_else(|| "Game not found".to_string())?;
-    launcher::prepare_dbfz_eac_bypass(game)
+pub async fn prepare_dbfz_eac(state: State<'_, AppState>, game_id: String) -> Result<String, String> {
+    let game = {
+        let data = state.lock();
+        data.games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || launcher::prepare_dbfz_eac_bypass(&game))
+        .await
+        .map_err(|e| format!("EAC setup task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn import_local_mod(
+pub async fn import_local_mod(
     state: State<'_, AppState>,
     game_id: String,
     source_path: String,
     custom_name: Option<String>,
 ) -> Result<ModItem, String> {
-    let src = Path::new(&source_path);
-    if !src.exists() {
-        return Err(format!("File or folder does not exist: {}", source_path));
-    }
+    let game_id_bg = game_id.clone();
+    let (folder_name, dest_path, derived_name) = tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(&source_path);
+        if !src.exists() {
+            return Err(format!("File or folder does not exist: {}", source_path));
+        }
 
-    let derived_name = custom_name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            src.file_stem()
-                .or_else(|| src.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Imported Mod".to_string())
-        });
+        let derived_name = custom_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                src.file_stem()
+                    .or_else(|| src.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Imported Mod".to_string())
+            });
 
-    let (folder_name, dest_path) = unique_mod_destination(&game_id, &derived_name);
-    extract_or_import_source(src, &dest_path)?;
+        let (folder_name, dest_path) = unique_mod_destination(&game_id_bg, &derived_name);
+        if let Err(err) = extract_or_import_source(&src, &dest_path) {
+            let _ = fs::remove_dir_all(&dest_path);
+            return Err(err);
+        }
+        Ok((folder_name, dest_path, derived_name))
+    })
+    .await
+    .map_err(|e| format!("Import task failed: {}", e))??;
 
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let next_priority = data.mods.iter().filter(|m| m.game_id == game_id).count();
+    let next_priority = {
+        let data = state.lock();
+        data.mods.iter().filter(|m| m.game_id == game_id).count()
+    };
 
-    let item = inspect_mod_folder(
-        &game_id,
-        &folder_name,
-        &dest_path,
-        next_priority,
-        Some(derived_name),
-        None,
-    );
+    let game_id_inspect = game_id.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        inspect_mod_folder(
+            &game_id_inspect,
+            &folder_name,
+            &dest_path,
+            next_priority,
+            Some(derived_name),
+            None,
+        )
+    })
+    .await
+    .map_err(|e| format!("Mod inspection failed: {}", e))?;
+
+    let mut data = state.lock();
     data.mods.push(item.clone());
     sync_active_profile_from_mods(&mut data, &game_id);
     save_state_to_disk(&data)?;
@@ -342,7 +408,7 @@ pub fn toggle_mod(
     mod_id: String,
     enabled: bool,
 ) -> Result<ModItem, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let m = data
         .mods
         .iter_mut()
@@ -363,7 +429,7 @@ pub fn toggle_mod_pak(
     relative_path: String,
     enabled: bool,
 ) -> Result<ModItem, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let m = data
         .mods
         .iter_mut()
@@ -385,7 +451,7 @@ pub fn reorder_mods(
     game_id: String,
     ordered_mod_ids: Vec<String>,
 ) -> Result<Vec<ModItem>, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     for (idx, id) in ordered_mod_ids.iter().enumerate() {
         if let Some(m) = data
             .mods
@@ -417,7 +483,7 @@ pub fn rename_mod(
     if trimmed.is_empty() {
         return Err("Mod name cannot be empty".into());
     }
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let m = data
         .mods
         .iter_mut()
@@ -436,7 +502,7 @@ pub fn update_mod_categories(
     root_category: Option<String>,
     sub_category: Option<String>,
 ) -> Result<ModItem, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let m = data
         .mods
         .iter_mut()
@@ -469,7 +535,7 @@ pub fn update_mod_categories(
 
 #[tauri::command]
 pub fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let pos = data
         .mods
         .iter()
@@ -486,27 +552,31 @@ pub fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, 
 }
 
 #[tauri::command]
-pub fn get_mod_conflicts(
+pub async fn get_mod_conflicts(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<Vec<ModConflict>, String> {
-    let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-    let game_mods: Vec<ModItem> = data
-        .mods
-        .iter()
-        .filter(|m| m.game_id == game_id)
-        .cloned()
-        .collect();
-    Ok(detect_conflicts(&game_mods))
+    let game_mods: Vec<ModItem> = {
+        let data = state.lock();
+        data.mods
+            .iter()
+            .filter(|m| m.game_id == game_id)
+            .cloned()
+            .collect()
+    };
+    tauri::async_runtime::spawn_blocking(move || detect_conflicts(&game_mods))
+        .await
+        .map_err(|e| format!("Conflict scan failed: {}", e))
 }
 
 #[tauri::command]
-pub fn deploy_game_mods(
+pub async fn deploy_game_mods(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<DeployResult, String> {
+    let _deploy_guard = state.deploy_lock.lock().await;
     let (game, game_mods, mode) = {
-        let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+        let data = state.lock();
         let game = data
             .games
             .iter()
@@ -522,9 +592,11 @@ pub fn deploy_game_mods(
         (game, game_mods, data.settings.deploy_mode.clone())
     };
 
-    let result = deploy_mods(&game, &game_mods, &mode)?;
+    let result = tauri::async_runtime::spawn_blocking(move || deploy_mods(&game, &game_mods, &mode))
+        .await
+        .map_err(|e| format!("Deploy task failed: {}", e))??;
 
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     if let Some(g) = data.games.iter_mut().find(|g| g.id == game_id) {
         g.last_deployed_at = Some(Utc::now().to_rfc3339());
     }
@@ -533,29 +605,33 @@ pub fn deploy_game_mods(
 }
 
 #[tauri::command]
-pub fn clean_game_mods(
+pub async fn clean_game_mods(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<Vec<String>, String> {
+    let _deploy_guard = state.deploy_lock.lock().await;
     let game = {
-        let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+        let data = state.lock();
         data.games
             .iter()
             .find(|g| g.id == game_id)
             .cloned()
             .ok_or_else(|| "Game not found".to_string())?
     };
-    clean_deployed_mods(&game)
+    tauri::async_runtime::spawn_blocking(move || clean_deployed_mods(&game))
+        .await
+        .map_err(|e| format!("Clean task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn launch_game_cmd(
+pub async fn launch_game_cmd(
     state: State<'_, AppState>,
     game_id: String,
     modded: bool,
 ) -> Result<String, String> {
+    let _deploy_guard = state.deploy_lock.lock().await;
     let (game, game_mods, mode, auto_deploy, steam_roots) = {
-        let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+        let data = state.lock();
         let game = data
             .games
             .iter()
@@ -577,10 +653,14 @@ pub fn launch_game_cmd(
         )
     };
 
-    let msg = launcher::launch_game(&game, &game_mods, &mode, modded, auto_deploy, &steam_roots)?;
+    let msg = tauri::async_runtime::spawn_blocking(move || {
+        launcher::launch_game(&game, &game_mods, &mode, modded, auto_deploy, &steam_roots)
+    })
+    .await
+    .map_err(|e| format!("Launch task failed: {}", e))??;
 
     if modded && auto_deploy {
-        let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+        let mut data = state.lock();
         if let Some(g) = data.games.iter_mut().find(|g| g.id == game_id) {
             g.last_deployed_at = Some(Utc::now().to_rfc3339());
         }
@@ -601,7 +681,7 @@ pub fn create_profile(
     if trimmed.is_empty() {
         return Err("Profile name cannot be empty".into());
     }
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let now = Utc::now().to_rfc3339();
     let mods_snapshot = if copy_from_current {
         data.mods
@@ -653,7 +733,7 @@ pub fn switch_profile(
     game_id: String,
     profile_id: String,
 ) -> Result<Vec<ModItem>, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     sync_active_profile_from_mods(&mut data, &game_id);
     apply_profile_to_mods(&mut data, &game_id, &profile_id)?;
     save_state_to_disk(&data)?;
@@ -678,7 +758,7 @@ pub fn rename_profile(
     if trimmed.is_empty() {
         return Err("Profile name cannot be empty".into());
     }
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let p = data
         .profiles
         .iter_mut()
@@ -698,7 +778,7 @@ pub fn delete_profile(
     game_id: String,
     profile_id: String,
 ) -> Result<String, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     let count = data.profiles.iter().filter(|p| p.game_id == game_id).count();
     if count <= 1 {
         return Err("Cannot delete the last remaining profile for a game.".into());
@@ -715,7 +795,7 @@ pub fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+    let mut data = state.lock();
     data.settings = settings.clone();
     save_state_to_disk(&data)?;
     Ok(settings)
@@ -728,8 +808,11 @@ pub fn open_path_in_file_manager(path: String) -> Result<(), String> {
         fs::create_dir_all(p)
             .map_err(|e| format!("Path does not exist and could not be created: {}", e))?;
     }
-    Command::new("xdg-open")
+    launcher::clean_external_command("xdg-open")
         .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed opening path '{}': {}", path, e))?;
     Ok(())
@@ -847,27 +930,10 @@ pub async fn gb_download_and_install(
         },
     );
 
-    let (folder_name, dest_path) = unique_mod_destination(&game_id, &mod_summary.name);
-    let extract_res = extract_or_import_source(&archive_path, &dest_path);
-    let _ = fs::remove_file(&archive_path);
-
-    if let Err(err) = extract_res {
-        let _ = fs::remove_dir_all(&dest_path);
-        let _ = app.emit(
-            "download-progress",
-            DownloadTaskEvent {
-                task_id: task_id.clone(),
-                game_id: game_id.clone(),
-                mod_name: mod_summary.name.clone(),
-                file_name: file.file_name.clone(),
-                downloaded_bytes: file.file_size,
-                total_bytes: file.file_size,
-                status: "failed".to_string(),
-                error: Some(err.clone()),
-            },
-        );
-        return Err(err);
-    }
+    let next_priority = {
+        let data = state.lock();
+        data.mods.iter().filter(|m| m.game_id == game_id).count()
+    };
 
     let meta = UnverumModJson {
         submitter: Some(mod_summary.author.clone()),
@@ -886,24 +952,57 @@ pub async fn gb_download_and_install(
         gamebanana_mod_id: Some(mod_summary.id),
         gamebanana_model_type: Some(mod_summary.model_type.clone()),
     };
-    write_mod_metadata_json(&dest_path, &meta);
 
-    let item = {
-        let mut data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
-        let next_priority = data.mods.iter().filter(|m| m.game_id == game_id).count();
+    let game_id_bg = game_id.clone();
+    let mod_name_bg = mod_summary.name.clone();
+    let extract_and_inspect = tauri::async_runtime::spawn_blocking(move || {
+        let (folder_name, dest_path) = unique_mod_destination(&game_id_bg, &mod_name_bg);
+        let extract_res = extract_or_import_source(&archive_path, &dest_path);
+        let _ = fs::remove_file(&archive_path);
+        if let Err(err) = extract_res {
+            let _ = fs::remove_dir_all(&dest_path);
+            return Err(err);
+        }
+        write_mod_metadata_json(&dest_path, &meta);
         let item = inspect_mod_folder(
-            &game_id,
+            &game_id_bg,
             &folder_name,
             &dest_path,
             next_priority,
-            Some(mod_summary.name.clone()),
+            Some(mod_name_bg),
             Some(meta),
         );
+        Ok(item)
+    })
+    .await
+    .map_err(|e| format!("Extraction task failed: {}", e))?;
+
+    let item = match extract_and_inspect {
+        Ok(item) => item,
+        Err(err) => {
+            let _ = app.emit(
+                "download-progress",
+                DownloadTaskEvent {
+                    task_id: task_id.clone(),
+                    game_id: game_id.clone(),
+                    mod_name: mod_summary.name.clone(),
+                    file_name: file.file_name.clone(),
+                    downloaded_bytes: file.file_size,
+                    total_bytes: file.file_size,
+                    status: "failed".to_string(),
+                    error: Some(err.clone()),
+                },
+            );
+            return Err(err);
+        }
+    };
+
+    {
+        let mut data = state.lock();
         data.mods.push(item.clone());
         sync_active_profile_from_mods(&mut data, &game_id);
         save_state_to_disk(&data)?;
-        item
-    };
+    }
 
     let _ = app.emit(
         "download-progress",
@@ -945,7 +1044,7 @@ pub async fn resolve_unverum_uri(
         .or_else(|| mod_summary.files.first().cloned());
 
     let matched_game_id = {
-        let data = state.inner.lock().map_err(|_| "State lock poisoned".to_string())?;
+        let data = state.lock();
         if let Some(gb_gid) = mod_summary.game_id {
             data.games
                 .iter()
@@ -973,17 +1072,20 @@ pub async fn resolve_unverum_uri(
 }
 
 #[tauri::command]
-pub fn register_protocol() -> Result<ProtocolStatus, String> {
-    launcher::register_unverum_protocol()
+pub async fn register_protocol() -> Result<ProtocolStatus, String> {
+    tauri::async_runtime::spawn_blocking(launcher::register_unverum_protocol)
+        .await
+        .map_err(|e| format!("Protocol registration task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn get_protocol_status() -> ProtocolStatus {
-    launcher::check_protocol_status()
+pub async fn get_protocol_status() -> Result<ProtocolStatus, String> {
+    tauri::async_runtime::spawn_blocking(launcher::check_protocol_status)
+        .await
+        .map_err(|e| format!("Protocol status check failed: {}", e))
 }
 
 #[tauri::command]
 pub fn get_mods_storage_dir() -> String {
-    mods::sanitize_folder_name("");
     crate::storage::mods_root_dir().to_string_lossy().to_string()
 }

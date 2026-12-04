@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import type { InstalledGame, ModConflict, ModItem } from "../../types";
 import { formatBytes, formatPriorityPrefix, formatSlotIndex } from "../../lib/themes";
+import { CustomSelect } from "../CustomSelect";
 
 interface ModsLibraryViewProps {
   activeGame: InstalledGame | null;
@@ -310,49 +311,36 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
 
           <div className="flex items-center gap-2 flex-wrap">
             {availableCharacters.length > 0 && (
-              <div className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-center gap-2">
-                <Users className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-                <select
-                  value={characterFilter}
-                  onChange={(e) => setCharacterFilter(e.target.value)}
-                  className="bg-transparent text-xs text-[var(--text-primary)] focus:outline-none cursor-pointer"
-                >
-                  <option value="all" className="bg-[var(--bg-surface)]">
-                    All characters
-                  </option>
-                  {availableCharacters.map(([name, cnt]) => (
-                    <option key={name} value={name} className="bg-[var(--bg-surface)]">
-                      {name} ({cnt})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <CustomSelect
+                size="sm"
+                align="right"
+                value={characterFilter}
+                onChange={setCharacterFilter}
+                icon={<Users className="w-4 h-4" strokeWidth={1.5} />}
+                options={[
+                  { value: "all", label: "All characters" },
+                  ...availableCharacters.map(([name, cnt]) => ({
+                    value: name,
+                    label: `${name} (${cnt})`,
+                  })),
+                ]}
+              />
             )}
 
-            <div className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-center gap-2">
-              <ArrowUpDown className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                className="bg-transparent text-xs text-[var(--text-primary)] focus:outline-none cursor-pointer"
-              >
-                <option value="priority" className="bg-[var(--bg-surface)]">
-                  Load order
-                </option>
-                <option value="category" className="bg-[var(--bg-surface)]">
-                  Category
-                </option>
-                <option value="name" className="bg-[var(--bg-surface)]">
-                  Name
-                </option>
-                <option value="size" className="bg-[var(--bg-surface)]">
-                  Size
-                </option>
-                <option value="recent" className="bg-[var(--bg-surface)]">
-                  Recently added
-                </option>
-              </select>
-            </div>
+            <CustomSelect
+              size="sm"
+              align="right"
+              value={sortBy}
+              onChange={(v) => setSortBy(v as typeof sortBy)}
+              icon={<ArrowUpDown className="w-4 h-4" strokeWidth={1.5} />}
+              options={[
+                { value: "priority", label: "Load order" },
+                { value: "category", label: "Category" },
+                { value: "name", label: "Name" },
+                { value: "size", label: "Size" },
+                { value: "recent", label: "Recently added" },
+              ]}
+            />
           </div>
         </div>
 

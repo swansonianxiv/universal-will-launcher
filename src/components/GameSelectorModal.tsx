@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   X,
@@ -10,6 +11,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import type { GameDefinition, InstalledGame } from "../types";
+import { CustomSelect } from "./CustomSelect";
 
 interface GameSelectorModalProps {
   isOpen: boolean;
@@ -92,8 +94,13 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+  return createPortal(
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
+    >
       <div className="w-full max-w-2xl rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[85vh]">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
@@ -173,18 +180,15 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                 <label className="block text-xs text-[var(--text-muted)] mb-1">
                   Game preset
                 </label>
-                <select
+                <CustomSelect
+                  fullWidth
                   value={selectedDefId}
-                  onChange={(e) => setSelectedDefId(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indicator)]"
-                >
-                  <option value="">Auto-detect / Generic UE</option>
-                  {catalog.map((def) => (
-                    <option key={def.id} value={def.id}>
-                      {def.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedDefId}
+                  options={[
+                    { value: "", label: "Auto-detect / Generic UE" },
+                    ...catalog.map((def) => ({ value: def.id, label: def.name })),
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-xs text-[var(--text-muted)] mb-1">
@@ -304,6 +308,7 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

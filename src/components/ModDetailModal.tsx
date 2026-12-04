@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   X,
@@ -23,6 +24,22 @@ interface ModDetailModalProps {
   installingFileId: number | null;
 }
 
+function formatModText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h1|h2|h3|h4)>/gi, "\n")
+    .replace(/<li>/gi, "• ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   mod,
   onClose,
@@ -30,6 +47,39 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   installingFileId,
 }) => {
   const [imgIdx, setImgIdx] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!mod) return;
+    setImgIdx(0);
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+    // Move focus into the modal so keyboard/scroll targets the modal immediately
+    dialogRef.current?.focus();
+
+    // Lock background <main> scroll while modal is open
+    const mainEl = document.querySelector("main");
+    const prevOverflow = mainEl?.style.overflowY ?? "";
+    if (mainEl) {
+      mainEl.style.overflowY = "hidden";
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (mainEl) {
+        mainEl.style.overflowY = prevOverflow;
+      }
+    };
+  }, [mod, onClose]);
 
   if (!mod) return null;
 
@@ -37,11 +87,29 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
     mod.screenshots.length > 0 ? mod.screenshots : mod.previewImage ? [mod.previewImage] : [];
   const safeIdx = imgIdx < images.length ? imgIdx : 0;
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl max-h-[88vh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col">
-        {/* Top bar */}
-        <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-start justify-between gap-4">
+  const fullText = mod.textHtml ? formatModText(mod.textHtml) : "";
+  const shortDesc = mod.description?.trim() || "";
+  const showShortAndFull =
+    Boolean(shortDesc) && Boolean(fullText) && !fullText.includes(shortDesc);
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={mod.name}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onWheel={(e) => e.stopPropagation()}
+      className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-6 overflow-hidden"
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-4xl h-[86vh] max-h-[860px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_20px_60px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col focus:outline-none"
+      >
+        {/* Fixed Header */}
+        <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-start justify-between gap-4 shrink-0 bg-[var(--bg-surface)]">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap text-xs">
               <span className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
@@ -53,7 +121,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                 </span>
               )}
             </div>
-            <h2 className="text-lg font-medium text-[var(--text-primary)] mt-1.5 leading-snug">
+            <h2 className="text-lg font-medium text-[var(--text-primary)] mt-1.5 leading-snug break-words">
               {mod.name}
             </h2>
             <div className="flex items-center gap-4 mt-1.5 text-xs text-[var(--text-muted)] flex-wrap tabular-nums">
@@ -94,6 +162,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
             )}
             <button
               onClick={onClose}
+              title="Close (Esc)"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
             >
               <X className="w-4 h-4" strokeWidth={1.5} />
@@ -101,11 +170,14 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        {/* Independently Scrollable Body (locked to modal, never scrolls background) */}
+        <div
+          ref={bodyRef}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 space-y-6"
+        >
           {/* Screenshot Carousel */}
           {images.length > 0 && (
-            <div className="relative rounded-xl overflow-hidden bg-[var(--bg-base)] border border-[var(--border-subtle)] aspect-video max-h-96 flex items-center justify-center">
+            <div className="relative rounded-xl overflow-hidden bg-[var(--bg-base)] border border-[var(--border-subtle)] aspect-video max-h-80 flex items-center justify-center">
               <img
                 src={images[safeIdx]}
                 alt={mod.name}
@@ -115,21 +187,36 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                 <>
                   <button
                     onClick={() => setImgIdx((i) => (i - 1 + images.length) % images.length)}
-                    className="absolute left-3 w-8 h-8 rounded-lg bg-black/70 hover:bg-black/85 text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
+                    className="absolute left-3 w-8 h-8 rounded-lg bg-black/75 hover:bg-black/90 text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
                   </button>
                   <button
                     onClick={() => setImgIdx((i) => (i + 1) % images.length)}
-                    className="absolute right-3 w-8 h-8 rounded-lg bg-black/70 hover:bg-black/85 text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
+                    className="absolute right-3 w-8 h-8 rounded-lg bg-black/75 hover:bg-black/90 text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
                   >
                     <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
                   </button>
-                  <div className="absolute bottom-3 px-2.5 py-1 rounded-md bg-black/75 text-xs font-mono tabular-nums text-white">
+                  <div className="absolute bottom-3 px-2.5 py-1 rounded-md bg-black/80 text-xs font-mono tabular-nums text-white">
                     {safeIdx + 1} / {images.length}
                   </div>
                 </>
               )}
+            </div>
+          )}
+
+          {/* Description */}
+          {(shortDesc || fullText) && (
+            <div>
+              <h3 className="text-xs font-medium text-[var(--text-muted)] mb-2">
+                Description
+              </h3>
+              <div className="p-4 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap break-words space-y-3">
+                {showShortAndFull && (
+                  <p className="text-[var(--text-secondary)]">{shortDesc}</p>
+                )}
+                <div>{fullText || shortDesc}</div>
+              </div>
             </div>
           )}
 
@@ -161,7 +248,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                             {file.fileName}
                           </div>
                           {file.description && (
-                            <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                            <div className="text-xs text-[var(--text-secondary)] mt-0.5 break-words">
                               {file.description}
                             </div>
                           )}
@@ -191,28 +278,9 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
               </div>
             )}
           </div>
-
-          {/* Description */}
-          {(mod.description || mod.textHtml) && (
-            <div>
-              <h3 className="text-xs font-medium text-[var(--text-muted)] mb-2">
-                Description
-              </h3>
-              <div className="p-4 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] text-sm text-[var(--text-secondary)] leading-relaxed whitespace-pre-wrap">
-                {mod.description ||
-                  (mod.textHtml
-                    ? mod.textHtml
-                        .replace(/<br\s*\/?>/gi, "\n")
-                        .replace(/<\/p>/gi, "\n\n")
-                        .replace(/<[^>]+>/g, "")
-                        .replace(/&nbsp;/g, " ")
-                        .trim()
-                    : "")}
-              </div>
-            </div>
-          )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

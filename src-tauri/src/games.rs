@@ -52,11 +52,11 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             supports_ue4ss: true,
             has_eac: false,
             accent_color: "#60a5fa".into(),
-            required_mod_args: vec!["-fileopenlog".into()],
+            required_mod_args: vec![],
             required_dll_overrides: vec![],
-            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dwmapi=n,b;xapofx1_5=n,b\" %command% -fileopenlog".into()),
+            proton_launch_hint: Some("WINEDLLOVERRIDES=\"dwmapi=n,b;xapofx1_5=n,b\" %command%".into()),
             notes: Some(
-                "Automatically forces -fileopenlog when starting modded, and automatically enables Proton WINEDLLOVERRIDES if UE4SS or custom hook DLLs (dwmapi, xapofx1_5, dsound) are present.".into(),
+                "Loads ~mods .pak + .sig natively through Steam/Proton without needing -fileopenlog. WINEDLLOVERRIDES is only needed if UE4SS or hook DLLs (dwmapi, xapofx1_5) are installed in RED/Binaries/Win64.".into(),
             ),
         },
         GameDefinition {
@@ -361,6 +361,15 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
     ]
 }
 
+pub fn truncate_short_name(name: &str, max_chars: usize) -> String {
+    if name.chars().count() > max_chars {
+        let prefix: String = name.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{}…", prefix)
+    } else {
+        name.to_string()
+    }
+}
+
 pub fn find_definition_by_id(id: &str) -> Option<GameDefinition> {
     builtin_game_catalog().into_iter().find(|g| g.id == id)
 }
@@ -534,11 +543,7 @@ pub fn build_installed_game(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Custom UE Game".to_string());
         let name = custom_name.unwrap_or_else(|| dir_name.clone());
-        let short_name = if name.len() > 22 {
-            format!("{}…", &name[..21])
-        } else {
-            name.clone()
-        };
+        let short_name = truncate_short_name(&name, 22);
         let slug: String = name
             .to_lowercase()
             .chars()
@@ -594,5 +599,19 @@ pub fn build_installed_game(
             ),
             last_deployed_at: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_short_name_handles_multibyte_utf8_safely() {
+        let title = "GUILTY GEAR™ — STRIVE 日本語テスト";
+        let truncated = truncate_short_name(title, 22);
+        assert_eq!(truncated.chars().count(), 22);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(truncate_short_name("Short", 22), "Short");
     }
 }

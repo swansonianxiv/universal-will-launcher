@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -99,18 +99,39 @@ export function App() {
     ? settings.activeProfiles[activeGame.id] || activeGameProfiles[0]?.id || null
     : null;
 
-  const refreshGameDerived = useCallback(async (gameId: string) => {
+  const healthReqRef = useRef(0);
+  const conflictsReqRef = useRef(0);
+
+  const refreshHealth = useCallback(async (gameId: string) => {
+    const reqId = ++healthReqRef.current;
     try {
-      const [h, c] = await Promise.all([
-        api.getGameHealth(gameId),
-        api.getModConflicts(gameId),
-      ]);
-      setHealth(h);
-      setConflicts(c);
+      const h = await api.getGameHealth(gameId);
+      if (reqId === healthReqRef.current) {
+        setHealth(h);
+      }
     } catch {
       // ignore transient errors
     }
   }, []);
+
+  const refreshConflicts = useCallback(async (gameId: string) => {
+    const reqId = ++conflictsReqRef.current;
+    try {
+      const c = await api.getModConflicts(gameId);
+      if (reqId === conflictsReqRef.current) {
+        setConflicts(c);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const refreshGameDerived = useCallback(
+    async (gameId: string) => {
+      await Promise.all([refreshHealth(gameId), refreshConflicts(gameId)]);
+    },
+    [refreshHealth, refreshConflicts],
+  );
 
   const bootstrap = useCallback(async () => {
     try {
@@ -134,14 +155,25 @@ export function App() {
     bootstrap();
   }, [bootstrap]);
 
+  // Refresh heavy game health only when switching active game (not on every mod checkbox toggle)
   useEffect(() => {
     if (activeGame) {
-      refreshGameDerived(activeGame.id);
+      refreshHealth(activeGame.id);
     } else {
+      healthReqRef.current++;
       setHealth(null);
+    }
+  }, [activeGame?.id, refreshHealth]);
+
+  // Refresh fast conflict check whenever the active game's mod list changes
+  useEffect(() => {
+    if (activeGame) {
+      refreshConflicts(activeGame.id);
+    } else {
+      conflictsReqRef.current++;
       setConflicts([]);
     }
-  }, [activeGame, allMods, refreshGameDerived]);
+  }, [activeGame?.id, activeGameMods, refreshConflicts]);
 
   const handleIncomingUri = useCallback(
     async (rawUri: string) => {
@@ -156,7 +188,15 @@ export function App() {
     [pushToast],
   );
 
+  const activeGameRef = useRef<InstalledGame | null>(activeGame);
+  activeGameRef.current = activeGame;
+  const handleIncomingUriRef = useRef(handleIncomingUri);
+  handleIncomingUriRef.current = handleIncomingUri;
+  const pushToastRef = useRef(pushToast);
+  pushToastRef.current = pushToast;
+
   useEffect(() => {
+    let disposed = false;
     let unlistenDl: (() => void) | null = null;
     let unlistenUri: (() => void) | null = null;
     let unlistenDrop: (() => void) | null = null;
@@ -171,15 +211,17 @@ export function App() {
         return next;
       });
     }).then((fn) => {
-      unlistenDl = fn;
+      if (disposed) fn();
+      else unlistenDl = fn;
     });
 
     listen<string>("unverum-deep-link", (event) => {
       if (event.payload) {
-        handleIncomingUri(event.payload);
+        handleIncomingUriRef.current(event.payload);
       }
     }).then((fn) => {
-      unlistenUri = fn;
+      if (disposed) fn();
+      else unlistenUri = fn;
     });
 
     getCurrentWebview()
@@ -190,33 +232,40 @@ export function App() {
           setIsDragHover(false);
         } else if (event.payload.type === "drop") {
           setIsDragHover(false);
-          if (!activeGame) {
-            pushToast("Select a game before dropping mods", "warning");
+          const currentGame = activeGameRef.current;
+          if (!currentGame) {
+            pushToastRef.current("Select a game before dropping mods", "warning");
             return;
           }
           const paths = event.payload.paths;
           for (const p of paths) {
             try {
-              const item = await api.importLocalMod({ gameId: activeGame.id, sourcePath: p });
+              const item = await api.importLocalMod({ gameId: currentGame.id, sourcePath: p });
               setAllMods((prev) => [...prev, item]);
-              pushToast(`Imported ${item.name}`, "success", `${item.paks.length} pak detected`);
+              pushToastRef.current(
+                `Imported ${item.name}`,
+                "success",
+                `${item.paks.length} pak detected`,
+              );
             } catch (err) {
-              pushToast("Import failed", "error", String(err));
+              pushToastRef.current("Import failed", "error", String(err));
             }
           }
         }
       })
       .then((fn) => {
-        unlistenDrop = fn;
+        if (disposed) fn();
+        else unlistenDrop = fn;
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       if (unlistenDl) unlistenDl();
       if (unlistenUri) unlistenUri();
       if (unlistenDrop) unlistenDrop();
     };
-  }, [activeGame, handleIncomingUri, pushToast]);
+  }, []);
 
   const handleUpdateSettings = async (next: AppSettings) => {
     setSettings(next);
@@ -235,10 +284,14 @@ export function App() {
   const handleRescanGames = async () => {
     try {
       const updated = await api.scanGames();
+      const prevIds = new Set(games.map((g) => g.id));
+      const hasNewGame = updated.some((g) => !prevIds.has(g.id));
       setGames(updated);
-      const data = await api.getBootstrapState();
-      setAllProfiles(data.profiles);
-      setDetectedSteamRoots(data.detectedSteamRoots);
+      if (hasNewGame) {
+        const data = await api.getBootstrapState();
+        setAllProfiles(data.profiles);
+        setDetectedSteamRoots(data.detectedSteamRoots);
+      }
       pushToast(`Scan complete · ${updated.length} games found`, "success");
     } catch (e) {
       pushToast("Rescan failed", "error", String(e));
@@ -410,7 +463,7 @@ export function App() {
   };
 
   const handleDeploy = async () => {
-    if (!activeGame) return;
+    if (!activeGame || isDeploying || isLaunching) return;
     setIsDeploying(true);
     try {
       const res = await api.deployGameMods(activeGame.id);
@@ -430,11 +483,11 @@ export function App() {
   };
 
   const handleLaunch = async (modded: boolean) => {
-    if (!activeGame) return;
+    if (!activeGame || isDeploying || isLaunching) return;
     setIsLaunching(true);
     try {
       const msg = await api.launchGame(activeGame.id, modded);
-      await refreshGameDerived(activeGame.id);
+      await refreshHealth(activeGame.id);
       pushToast(modded ? "Launching modded" : "Launching vanilla", "success", msg);
     } catch (e) {
       pushToast("Launch failed", "error", String(e));
@@ -456,10 +509,16 @@ export function App() {
         description,
         copyFromCurrent,
       });
-      const data = await api.getBootstrapState();
-      setAllProfiles(data.profiles);
-      setAllMods(data.mods);
-      setSettings(data.settings);
+      setAllProfiles((prev) => [...prev, created]);
+      setSettings((s) => ({
+        ...s,
+        activeProfiles: { ...s.activeProfiles, [activeGame.id]: created.id },
+      }));
+      if (!copyFromCurrent) {
+        setAllMods((prev) =>
+          prev.map((m) => (m.gameId === activeGame.id ? { ...m, enabled: false } : m)),
+        );
+      }
       pushToast(`Profile ${created.name} created`, "success");
     } catch (e) {
       pushToast("Failed creating profile", "error", String(e));
@@ -499,13 +558,16 @@ export function App() {
     if (!activeGame) return;
     try {
       const nextActive = await api.deleteProfile(activeGame.id, profileId);
-      const data = await api.getBootstrapState();
-      setAllProfiles(data.profiles);
-      setAllMods(data.mods);
-      setSettings({
-        ...data.settings,
-        activeProfiles: { ...data.settings.activeProfiles, [activeGame.id]: nextActive },
-      });
+      setAllProfiles((prev) => prev.filter((p) => p.id !== profileId));
+      const updatedGameMods = await api.switchProfile(activeGame.id, nextActive);
+      setAllMods((prev) => [
+        ...prev.filter((m) => m.gameId !== activeGame.id),
+        ...updatedGameMods,
+      ]);
+      setSettings((s) => ({
+        ...s,
+        activeProfiles: { ...s.activeProfiles, [activeGame.id]: nextActive },
+      }));
       pushToast("Deleted profile", "info");
     } catch (e) {
       pushToast("Cannot delete profile", "error", String(e));

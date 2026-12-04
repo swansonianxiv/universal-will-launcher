@@ -1,11 +1,13 @@
 use crate::games::{
     build_installed_game, builtin_game_catalog, find_definition_by_steam_app_id,
+    truncate_short_name,
 };
 use crate::models::{GameDefinition, GameSource, InstalledGame};
 use regex::Regex;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Return all candidate Steam root folders on Linux (native, symlinked, Flatpak, Snap, plus user-added)
 pub fn discover_steam_roots(custom_roots: &[String]) -> Vec<PathBuf> {
@@ -55,9 +57,13 @@ pub fn parse_steam_library_folders(steam_root: &Path) -> Vec<PathBuf> {
         steam_root.join("config/libraryfolders.vdf"),
     ];
 
-    let path_re = Regex::new(r#""path"\s+"([^"]+)""#).unwrap();
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    static LEGACY_RE: OnceLock<Regex> = OnceLock::new();
+    let path_re =
+        PATH_RE.get_or_init(|| Regex::new(r#""path"\s+"([^"]+)""#).expect("valid vdf path regex"));
     // Legacy VDF format uses numbered keys directly pointing to paths: "1" "/mnt/games/SteamLibrary"
-    let legacy_re = Regex::new(r#""\d+"\s+"(/[^"]+)""#).unwrap();
+    let legacy_re = LEGACY_RE
+        .get_or_init(|| Regex::new(r#""\d+"\s+"(/[^"]+)""#).expect("valid legacy vdf regex"));
 
     for vdf_path in &vdf_paths {
         if let Ok(content) = fs::read_to_string(vdf_path) {
@@ -95,10 +101,17 @@ struct SteamAppManifest {
 }
 
 fn parse_app_manifest(acf_path: &Path) -> Option<SteamAppManifest> {
+    static APPID_RE: OnceLock<Regex> = OnceLock::new();
+    static NAME_RE: OnceLock<Regex> = OnceLock::new();
+    static DIR_RE: OnceLock<Regex> = OnceLock::new();
+
     let content = fs::read_to_string(acf_path).ok()?;
-    let appid_re = Regex::new(r#""appid"\s+"(\d+)""#).ok()?;
-    let name_re = Regex::new(r#""name"\s+"([^"]+)""#).ok()?;
-    let dir_re = Regex::new(r#""installdir"\s+"([^"]+)""#).ok()?;
+    let appid_re = APPID_RE
+        .get_or_init(|| Regex::new(r#""appid"\s+"(\d+)""#).expect("valid appid regex"));
+    let name_re =
+        NAME_RE.get_or_init(|| Regex::new(r#""name"\s+"([^"]+)""#).expect("valid name regex"));
+    let dir_re = DIR_RE
+        .get_or_init(|| Regex::new(r#""installdir"\s+"([^"]+)""#).expect("valid installdir regex"));
 
     let app_id = appid_re.captures(&content)?.get(1)?.as_str().to_string();
     let name = name_re
@@ -321,11 +334,7 @@ pub fn inspect_single_game_directory(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "Custom UE Game".to_string())
         });
-        let short_name = if name.len() > 22 {
-            format!("{}…", &name[..21])
-        } else {
-            name.clone()
-        };
+        let short_name = truncate_short_name(&name, 22);
         let id = format!("custom-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         return Ok(InstalledGame {
             id,

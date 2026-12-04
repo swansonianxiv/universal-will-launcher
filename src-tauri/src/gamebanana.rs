@@ -3,6 +3,7 @@ use crate::models::{
     GameBananaFile, GameBananaModSummary,
 };
 use crate::storage::downloads_dir;
+use futures_util::future::join_all;
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
@@ -11,27 +12,35 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 static CATEGORY_CACHE: OnceLock<Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>>> =
     OnceLock::new();
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+const API_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn category_cache() -> &'static Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>> {
     CATEGORY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn clear_category_cache() {
-    if let Ok(mut map) = category_cache().lock() {
-        map.clear();
-    }
+    category_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
-fn build_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("UnverumLinux/0.2.0 (+https://github.com/TekkaGB/Unverum)")
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("Failed creating HTTP client: {}", e))
+fn http_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("UnverumLinux/0.2.0 (+https://github.com/TekkaGB/Unverum)")
+            .connect_timeout(Duration::from_secs(20))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .expect("failed building shared reqwest HTTP client")
+    })
 }
 
 fn val_u64(v: Option<&Value>) -> u64 {
@@ -216,13 +225,14 @@ pub async fn fetch_categories(
     let model = normalize_model(model_type);
     let cache_key = (gamebanana_id, model.to_string());
 
-    if let Ok(cache) = category_cache().lock() {
+    {
+        let cache = category_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = cache.get(&cache_key) {
             return Ok(existing.clone());
         }
     }
 
-    let client = build_client()?;
+    let client = http_client();
     let base_url = format!(
         "https://gamebanana.com/apiv4/{}Category/ByGame?_aGameRowIds[]={}&_sRecordSchema=Custom&_csvProperties=_idRow,_sName,_sProfileUrl,_sIconUrl,_idParentCategoryRow&_nPerpage=50",
         model, gamebanana_id
@@ -230,6 +240,7 @@ pub async fn fetch_categories(
 
     let first_resp = client
         .get(&format!("{}&_nPage=1", base_url))
+        .timeout(API_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Failed fetching categories: {}", e))?;
@@ -257,15 +268,22 @@ pub async fn fetch_categories(
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
 
-    // Fetch remaining pages (capped at 10 pages = 500 categories to stay responsive)
-    for page in 2..=total_pages.min(10) {
-        if let Ok(resp) = client.get(&format!("{}&_nPage={}", base_url, page)).send().await {
-            if resp.status().is_success() {
-                if let Ok(Value::Array(items)) = resp.json::<Value>().await {
-                    all_raw.extend(items);
-                }
+    // Fetch remaining pages concurrently (capped at 10 pages = 500 categories)
+    let page_futs = (2..=total_pages.min(10)).map(|page| {
+        let url = format!("{}&_nPage={}", base_url, page);
+        async move {
+            let resp = client.get(&url).timeout(API_TIMEOUT).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
             }
+            resp.json::<Value>().await.ok().and_then(|v| match v {
+                Value::Array(items) => Some(items),
+                _ => None,
+            })
         }
+    });
+    for items in join_all(page_futs).await.into_iter().flatten() {
+        all_raw.extend(items);
     }
 
     // Enrich root categories with exact _nItemCount and _nCategoryCount from apiv11
@@ -274,7 +292,7 @@ pub async fn fetch_categories(
         "https://gamebanana.com/apiv11/{}/Categories?_idGameRow={}&_sSort=a_to_z&_bShowEmpty=false",
         model, gamebanana_id
     );
-    if let Ok(resp) = client.get(&v11_url).send().await {
+    if let Ok(resp) = client.get(&v11_url).timeout(API_TIMEOUT).send().await {
         if resp.status().is_success() {
             if let Ok(Value::Array(items)) = resp.json::<Value>().await {
                 for item in items {
@@ -338,9 +356,10 @@ pub async fn fetch_categories(
         }
     });
 
-    if let Ok(mut cache) = category_cache().lock() {
-        cache.insert(cache_key, parsed.clone());
-    }
+    category_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cache_key, parsed.clone());
 
     Ok(parsed)
 }
@@ -352,13 +371,14 @@ pub async fn fetch_subcategory_counts(
     parent_category_id: u64,
 ) -> Result<HashMap<u64, u64>, String> {
     let model = normalize_model(model_type);
-    let client = build_client()?;
+    let client = http_client();
     let url = format!(
         "https://gamebanana.com/apiv11/{}/Categories?_idCategoryRow={}&_sSort=a_to_z&_bShowEmpty=false",
         model, parent_category_id
     );
     let resp = client
         .get(&url)
+        .timeout(API_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Failed fetching subcategory counts: {}", e))?;
@@ -390,7 +410,7 @@ pub async fn fetch_feed(
     hide_zerospark: bool,
     hide_colorz: bool,
 ) -> Result<GameBananaFeedResponse, String> {
-    let client = build_client()?;
+    let client = http_client();
     let model = normalize_model(model_type);
     let effective_cat_id = sub_category_id.or(category_id);
     let search_trimmed = search.map(|s| s.trim()).filter(|s| !s.is_empty());
@@ -440,6 +460,7 @@ pub async fn fetch_feed(
 
     let resp = client
         .get(&url)
+        .timeout(API_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Failed contacting GameBanana: {}", e))?;
@@ -510,7 +531,7 @@ pub async fn fetch_mod_details(
     model_type: &str,
     mod_id: u64,
 ) -> Result<GameBananaModSummary, String> {
-    let client = build_client()?;
+    let client = http_client();
     let props = "_idRow,_sName,_sModelName,_sProfileUrl,_aSubmitter,_tsDateUpdated,_tsDateAdded,_aPreviewMedia,_sText,_sDescription,_aCategory,_aSuperCategory,_aGame,_nViewCount,_nLikeCount,_nDownloadCount,_aFiles,_bIsNsfw";
     let url = format!(
         "https://gamebanana.com/apiv6/{}/{}?_csvProperties={}",
@@ -518,6 +539,7 @@ pub async fn fetch_mod_details(
     );
     let resp = client
         .get(&url)
+        .timeout(API_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Failed fetching mod details: {}", e))?;
@@ -561,9 +583,10 @@ pub fn parse_unverum_uri(raw: &str) -> Result<DeepLinkInstallPayload, String> {
         .parse::<u64>()
         .map_err(|_| format!("Invalid mod ID in URI: {}", parts[2]))?;
 
-    let file_id = Regex::new(r"(\d+)$")
-        .ok()
-        .and_then(|re| re.captures(&download_url))
+    static FILE_ID_RE: OnceLock<Regex> = OnceLock::new();
+    let file_id = FILE_ID_RE
+        .get_or_init(|| Regex::new(r"(\d+)$").expect("valid file_id regex"))
+        .captures(&download_url)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<u64>().ok());
 
@@ -585,7 +608,7 @@ pub async fn download_archive_with_progress(
     download_url: &str,
     file_name: &str,
 ) -> Result<PathBuf, String> {
-    let client = build_client()?;
+    let client = http_client();
     let dl_dir = downloads_dir();
     let safe_name = crate::mods::sanitize_folder_name(file_name);
     let target_path = dl_dir.join(format!("{}_{}", task_id, safe_name));

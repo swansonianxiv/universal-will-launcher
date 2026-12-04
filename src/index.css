@@ -7,6 +7,7 @@
  */
 :root,
 [data-theme="slate-cobalt"] {
+  color-scheme: dark;
   --bg-sidebar: #101113;
   --bg-base: #141518;
   --bg-surface: #1a1b1f;
@@ -110,12 +111,12 @@ select:focus-visible {
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .view-enter {
-  animation: subtle-enter 220ms var(--ease-out) both;
+  animation: subtle-enter 220ms var(--ease-out) backwards;
 }
 
 /* Quiet native scrollbars */

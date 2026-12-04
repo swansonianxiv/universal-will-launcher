@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Search,
   Download,
@@ -28,6 +28,7 @@ import type {
 import { api } from "../../lib/tauri";
 import { formatCompactNumber, formatRelativeUnix } from "../../lib/themes";
 import { ModDetailModal } from "../ModDetailModal";
+import { CustomSelect } from "../CustomSelect";
 
 interface BrowseModsViewProps {
   activeGame: InstalledGame | null;
@@ -72,6 +73,10 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   const [installingFileId, setInstallingFileId] = useState<number | null>(null);
   const [manualGbId, setManualGbId] = useState("");
 
+  const catsReqRef = useRef(0);
+  const subCountsReqRef = useRef(0);
+  const feedReqRef = useRef(0);
+
   const gbId = activeGame?.gamebananaId ?? null;
   const isSparkingZero = gbId === 21179;
 
@@ -88,14 +93,21 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
   const loadCategories = useCallback(async () => {
     if (!gbId) return;
+    const reqId = ++catsReqRef.current;
     setLoadingCats(true);
     try {
       const cats = await api.gbFetchCategories(gbId, modelType);
-      setAllCategories(cats);
+      if (reqId === catsReqRef.current) {
+        setAllCategories(cats);
+      }
     } catch {
-      setAllCategories([]);
+      if (reqId === catsReqRef.current) {
+        setAllCategories([]);
+      }
     } finally {
-      setLoadingCats(false);
+      if (reqId === catsReqRef.current) {
+        setLoadingCats(false);
+      }
     }
   }, [gbId, modelType]);
 
@@ -104,6 +116,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   }, [loadCategories]);
 
   useEffect(() => {
+    const reqId = ++subCountsReqRef.current;
     if (!rootCategoryId) {
       setSubCategoryCounts({});
       return;
@@ -111,13 +124,18 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
     api
       .gbFetchSubcategoryCounts(modelType, rootCategoryId)
       .then((counts) => {
+        if (reqId !== subCountsReqRef.current) return;
         const parsed: Record<number, number> = {};
         for (const [k, v] of Object.entries(counts)) {
           parsed[Number(k)] = v;
         }
         setSubCategoryCounts(parsed);
       })
-      .catch(() => setSubCategoryCounts({}));
+      .catch(() => {
+        if (reqId === subCountsReqRef.current) {
+          setSubCategoryCounts({});
+        }
+      });
   }, [rootCategoryId, modelType]);
 
   const rootCategories = useMemo(
@@ -164,6 +182,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
   const loadFeed = useCallback(async () => {
     if (!gbId) return;
+    const reqId = ++feedReqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -180,13 +199,19 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         hideZerospark: isSparkingZero ? hideZerospark : false,
         hideColorz: isSparkingZero ? hideColorz : false,
       });
-      setRecords(res.records);
-      setTotalPages(res.totalPages);
-      setTotalRecords(res.totalRecords);
+      if (reqId === feedReqRef.current) {
+        setRecords(res.records);
+        setTotalPages(res.totalPages);
+        setTotalRecords(res.totalRecords);
+      }
     } catch (e) {
-      setError(String(e));
+      if (reqId === feedReqRef.current) {
+        setError(String(e));
+      }
     } finally {
-      setLoading(false);
+      if (reqId === feedReqRef.current) {
+        setLoading(false);
+      }
     }
   }, [
     gbId,
@@ -357,37 +382,39 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
             ))}
           </div>
 
-          <div className="h-9 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-            <select
-              value={sort}
-              onChange={(e) => {
-                setSort(e.target.value as typeof sort);
-                setPage(1);
-              }}
-              className="bg-transparent text-xs text-[var(--text-primary)] focus:outline-none cursor-pointer"
-            >
-              <option value="recent" className="bg-[var(--bg-surface)]">Recently updated</option>
-              <option value="newest" className="bg-[var(--bg-surface)]">Newest</option>
-              <option value="popular" className="bg-[var(--bg-surface)]">Most downloaded</option>
-              <option value="likes" className="bg-[var(--bg-surface)]">Most liked</option>
-              <option value="featured" className="bg-[var(--bg-surface)]">Featured</option>
-            </select>
-          </div>
-
-          <select
-            value={perPage}
-            onChange={(e) => {
-              setPerPage(Number(e.target.value));
+          <CustomSelect
+            value={sort}
+            onChange={(v) => {
+              setSort(v as typeof sort);
               setPage(1);
             }}
+            align="right"
+            title="Sort order"
+            icon={<SlidersHorizontal className="w-4 h-4" strokeWidth={1.5} />}
+            options={[
+              { value: "recent", label: "Recently updated" },
+              { value: "newest", label: "Newest" },
+              { value: "popular", label: "Most downloaded" },
+              { value: "likes", label: "Most liked" },
+              { value: "featured", label: "Featured" },
+            ]}
+          />
+
+          <CustomSelect
+            value={String(perPage)}
+            onChange={(v) => {
+              setPerPage(Number(v));
+              setPage(1);
+            }}
+            align="right"
+            monospace
             title="Results per page"
-            className="h-9 px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-mono tabular-nums text-[var(--text-primary)] focus:outline-none cursor-pointer"
-          >
-            <option value={18} className="bg-[var(--bg-surface)]">18 / pg</option>
-            <option value={30} className="bg-[var(--bg-surface)]">30 / pg</option>
-            <option value={50} className="bg-[var(--bg-surface)]">50 / pg</option>
-          </select>
+            options={[
+              { value: "18", label: "18 / pg" },
+              { value: "30", label: "30 / pg" },
+              { value: "50", label: "50 / pg" },
+            ]}
+          />
 
           <button
             onClick={handleRefreshAll}
