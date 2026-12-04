@@ -22,7 +22,7 @@ class ErrorBoundary extends React.Component<
       return (
         <div className="h-screen w-screen bg-[#111214] text-[#f3f4f6] flex items-center justify-center p-6">
           <div className="max-w-md w-full rounded-xl bg-[#18191c] border border-[#2a2d33] p-6 space-y-4">
-            <h1 className="text-base font-medium">Unverum Linux encountered a UI error</h1>
+            <h1 className="text-base font-medium">Universal Will Launcher encountered a UI error</h1>
             <p className="text-xs text-[#9ca3af] font-mono break-words">
               {this.state.error.message || String(this.state.error)}
             </p>

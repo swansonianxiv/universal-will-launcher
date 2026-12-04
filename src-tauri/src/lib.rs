@@ -82,5 +82,5 @@ pub fn run() {
             commands::get_mods_storage_dir,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Unverum Linux");
+        .expect("error while running Universal Will Launcher");
 }

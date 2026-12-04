@@ -244,7 +244,7 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                 No Unreal Engine games detected
               </div>
               <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
-                Add a game folder above to point Unverum Linux to any Steam, Heroic, Lutris, or custom directory.
+                Add a game folder above to point Universal Will Launcher to any Steam, Heroic, Lutris, or custom directory.
               </p>
             </div>
           ) : (

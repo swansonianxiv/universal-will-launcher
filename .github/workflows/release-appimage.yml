@@ -38,5 +38,5 @@ jobs:
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
         with:
-          name: unverum-linux-appimage
+          name: universal-will-launcher-appimage
           path: src-tauri/target/release/bundle/appimage/*.AppImage

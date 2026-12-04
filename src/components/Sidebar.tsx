@@ -85,13 +85,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-hidden="true"
           className="w-6 h-6 rounded-md bg-[var(--accent-primary)] flex items-center justify-center shrink-0"
         >
-          <span className="text-white font-semibold text-xs leading-none">U</span>
+          <span className="text-white font-semibold text-[11px] leading-none">UW</span>
         </div>
         <div className="flex items-baseline gap-2 min-w-0">
-          <span className="text-[15px] font-medium text-[var(--text-primary)] truncate">
-            Unverum
+          <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
+            Universal Will
           </span>
-          <span className="text-xs font-mono text-[var(--text-muted)]">Linux</span>
+          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">v0.1.1</span>
         </div>
       </div>
 

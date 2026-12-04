@@ -1198,7 +1198,7 @@ pub fn register_unverum_protocol() -> Result<ProtocolStatus, String> {
 
     let desktop_content = format!(
         "[Desktop Entry]\n\
-         Name=Unverum Linux\n\
+         Name=Universal Will Launcher\n\
          Comment=Native Linux Unreal Engine Mod Manager\n\
          Exec={}\n\
          Icon=unverum-linux\n\

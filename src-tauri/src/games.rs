@@ -82,7 +82,7 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             required_dll_overrides: vec![],
             proton_launch_hint: Some("%command% -fileopenlog".into()),
             notes: Some(
-                "GBVSR strictly requires -fileopenlog for ~mods to load. Unverum Linux automatically forces -fileopenlog on every modded launch (supports Full 2157560 & Free 2667960 editions).".into(),
+                "GBVSR strictly requires -fileopenlog for ~mods to load. Universal Will Launcher automatically forces -fileopenlog on every modded launch (supports Full 2157560 & Free 2667960 editions).".into(),
             ),
         },
         GameDefinition {
@@ -109,7 +109,7 @@ pub fn builtin_game_catalog() -> Vec<GameDefinition> {
             required_dll_overrides: vec![],
             proton_launch_hint: Some("%command% -eac-nop-loaded".into()),
             notes: Some(
-                "Uses EasyAntiCheat online. Unverum Linux can create RED-Win64-Shipping-eac-nop-loaded.exe and force-launch it via Proton with -eac-nop-loaded for offline modding.".into(),
+                "Uses EasyAntiCheat online. Universal Will Launcher can create RED-Win64-Shipping-eac-nop-loaded.exe and force-launch it via Proton with -eac-nop-loaded for offline modding.".into(),
             ),
         },
         GameDefinition {

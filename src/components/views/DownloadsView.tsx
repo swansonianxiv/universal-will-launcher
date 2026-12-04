@@ -43,7 +43,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               GameBanana 1-click protocol (<code className="font-mono">unverum://</code>)
             </h3>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
-              Registers an XDG handler so GameBanana 1-click links open directly in Unverum Linux, including from an AppImage.
+              Registers an XDG handler so GameBanana 1-click links open directly in Universal Will Launcher, including from an AppImage.
             </p>
           </div>
 

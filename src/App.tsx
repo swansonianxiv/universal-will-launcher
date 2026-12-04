@@ -145,7 +145,7 @@ export function App() {
       setDetectedSteamRoots(data.detectedSteamRoots);
       applyTheme(data.settings.theme);
     } catch (e) {
-      pushToast("Failed to load Unverum Linux state", "error", String(e));
+      pushToast("Failed to load Universal Will Launcher state", "error", String(e));
     } finally {
       setBooting(false);
     }
