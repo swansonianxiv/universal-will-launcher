@@ -8,9 +8,8 @@ import {
   Settings,
   Gamepad2,
   ChevronDown,
-  Link2,
 } from "lucide-react";
-import type { InstalledGame, NavTab, ProtocolStatus } from "../types";
+import type { InstalledGame, NavTab } from "../types";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -22,8 +21,6 @@ interface SidebarProps {
   totalModCount: number;
   conflictCount: number;
   activeDownloadCount: number;
-  protocolStatus: ProtocolStatus | null;
-  onRegisterProtocol: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -36,8 +33,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   totalModCount,
   conflictCount,
   activeDownloadCount,
-  protocolStatus,
-  onRegisterProtocol,
 }) => {
   const navBtn = (
     tab: NavTab,
@@ -91,7 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
             Universal Will
           </span>
-          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">v0.1.1</span>
+          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">v0.1.3</span>
         </div>
       </div>
 
@@ -207,24 +202,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
       </nav>
-
-      {/* Protocol Status Footer */}
-      <div className="p-4 border-t border-[var(--border-subtle)]">
-        {protocolStatus?.registered ? (
-          <div className="h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-indicator)] shrink-0" />
-            <span className="font-mono truncate">unverum:// ready</span>
-          </div>
-        ) : (
-          <button
-            onClick={onRegisterProtocol}
-            className="w-full h-8 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
-          >
-            <Link2 className="w-4 h-4 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
-            <span className="truncate">Enable 1-click links</span>
-          </button>
-        )}
-      </div>
     </aside>
   );
 };

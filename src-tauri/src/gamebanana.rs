@@ -8,14 +8,15 @@ use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
 
 static CATEGORY_CACHE: OnceLock<Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>>> =
+    OnceLock::new();
+static SUBCATEGORY_COUNTS_CACHE: OnceLock<Mutex<HashMap<(String, u64), HashMap<u64, u64>>>> =
     OnceLock::new();
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
@@ -25,8 +26,16 @@ fn category_cache() -> &'static Mutex<HashMap<(u64, String), Vec<GameBananaCateg
     CATEGORY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn subcategory_counts_cache() -> &'static Mutex<HashMap<(String, u64), HashMap<u64, u64>>> {
+    SUBCATEGORY_COUNTS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn clear_category_cache() {
     category_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    subcategory_counts_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
@@ -35,7 +44,7 @@ pub fn clear_category_cache() {
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent("UniversalWillLauncher/0.1.1 (+https://github.com/swansonianxiv/universal-will-launcher)")
+            .user_agent("UniversalWillLauncher/0.1.3 (+https://github.com/swansonianxiv/universal-will-launcher)")
             .connect_timeout(Duration::from_secs(20))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
@@ -94,27 +103,50 @@ fn parse_files(val: Option<&Value>) -> Vec<GameBananaFile> {
 
 fn parse_preview_media(val: Option<&Value>) -> (Option<String>, Vec<String>) {
     let mut screenshots = Vec::new();
-    let Some(arr) = val.and_then(|v| v.as_array()) else {
+    let mut card_preview: Option<String> = None;
+
+    let arr = val.and_then(|v| {
+        v.as_array()
+            .or_else(|| v.get("_aImages").and_then(|imgs| imgs.as_array()))
+    });
+    let Some(arr) = arr else {
         return (None, screenshots);
     };
+
     for item in arr {
         let media_type = val_str(item.get("_sType"));
-        if media_type != "image" {
+        if !media_type.is_empty() && media_type != "image" {
             continue;
         }
         let base = val_str(item.get("_sBaseUrl"));
-        let file = val_str(item.get("_sFile530"))
-            .is_empty()
-            .then(|| val_str(item.get("_sFile")))
-            .unwrap_or_else(|| val_str(item.get("_sFile530")));
+        let base = base.trim_end_matches('/');
+        if base.is_empty() {
+            continue;
+        }
+        let thumb_file = val_str(item.get("_sFile530"));
         let full_file = val_str(item.get("_sFile"));
-        if !base.is_empty() && !full_file.is_empty() {
-            screenshots.push(format!("{}/{}", base, full_file));
-        } else if !base.is_empty() && !file.is_empty() {
-            screenshots.push(format!("{}/{}", base, file));
+        let chosen = if !full_file.is_empty() {
+            full_file
+        } else {
+            thumb_file.clone()
+        };
+        if chosen.is_empty() {
+            continue;
+        }
+        if card_preview.is_none() {
+            let preview_file = if !thumb_file.is_empty() {
+                &thumb_file
+            } else {
+                &chosen
+            };
+            card_preview = Some(format!("{}/{}", base, preview_file));
+        }
+        let full_url = format!("{}/{}", base, chosen);
+        if !screenshots.contains(&full_url) {
+            screenshots.push(full_url);
         }
     }
-    let preview = screenshots.first().cloned();
+    let preview = card_preview.or_else(|| screenshots.first().cloned());
     (preview, screenshots)
 }
 
@@ -365,12 +397,22 @@ pub async fn fetch_categories(
 }
 
 /// Fetch live item counts for all subcategories under a given parent category via apiv11
-/// (e.g., all 35 Guilty Gear -Strive- characters under `Skins` with exact mod counts).
+/// (e.g., all 35 Guilty Gear -Strive- characters under `Skins` with exact mod counts), cached in memory.
 pub async fn fetch_subcategory_counts(
     model_type: &str,
     parent_category_id: u64,
 ) -> Result<HashMap<u64, u64>, String> {
     let model = normalize_model(model_type);
+    let cache_key = (model.to_string(), parent_category_id);
+    {
+        let cache = subcategory_counts_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = cache.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+    }
+
     let client = http_client();
     let url = format!(
         "https://gamebanana.com/apiv11/{}/Categories?_idCategoryRow={}&_sSort=a_to_z&_bShowEmpty=false",
@@ -394,6 +436,10 @@ pub async fn fetch_subcategory_counts(
             }
         }
     }
+    subcategory_counts_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cache_key, counts.clone());
     Ok(counts)
 }
 
@@ -654,7 +700,8 @@ pub async fn download_archive_with_progress(
     }
 
     let total_bytes = resp.content_length().unwrap_or(0);
-    let mut file = fs::File::create(&target_path)
+    let mut file = tokio::fs::File::create(&target_path)
+        .await
         .map_err(|e| format!("Failed creating download file: {}", e))?;
 
     let mut downloaded: u64 = 0;
@@ -675,33 +722,46 @@ pub async fn download_archive_with_progress(
         },
     );
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Stream read error: {}", e))?;
-        file.write_all(&bytes)
-            .map_err(|e| format!("Write error: {}", e))?;
-        downloaded += bytes.len() as u64;
+    let transfer_res: Result<(), String> = async {
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| format!("Stream read error: {}", e))?;
+            file.write_all(&bytes)
+                .await
+                .map_err(|e| format!("Write error: {}", e))?;
+            downloaded += bytes.len() as u64;
 
-        if downloaded.saturating_sub(last_emit) >= 65_536
-            || (total_bytes > 0 && downloaded >= total_bytes)
-        {
-            last_emit = downloaded;
-            let _ = app.emit(
-                "download-progress",
-                DownloadTaskEvent {
-                    task_id: task_id.to_string(),
-                    game_id: game_id.to_string(),
-                    mod_name: mod_name.to_string(),
-                    file_name: file_name.to_string(),
-                    downloaded_bytes: downloaded,
-                    total_bytes,
-                    status: "downloading".to_string(),
-                    error: None,
-                },
-            );
+            if downloaded.saturating_sub(last_emit) >= 65_536
+                || (total_bytes > 0 && downloaded >= total_bytes)
+            {
+                last_emit = downloaded;
+                let _ = app.emit(
+                    "download-progress",
+                    DownloadTaskEvent {
+                        task_id: task_id.to_string(),
+                        game_id: game_id.to_string(),
+                        mod_name: mod_name.to_string(),
+                        file_name: file_name.to_string(),
+                        downloaded_bytes: downloaded,
+                        total_bytes,
+                        status: "downloading".to_string(),
+                        error: None,
+                    },
+                );
+            }
         }
+        file.flush()
+            .await
+            .map_err(|e| format!("Flush error: {}", e))?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = transfer_res {
+        drop(file);
+        let _ = tokio::fs::remove_file(&target_path).await;
+        return Err(err);
     }
 
-    let _ = file.flush();
     Ok(target_path)
 }
 
@@ -739,5 +799,39 @@ mod tests {
         let sound = parse_unverum_uri("https://www.gamebanana.com/sounds/77889?foo=1").unwrap();
         assert_eq!(sound.model_type, "Sound");
         assert_eq!(sound.mod_id, 77889);
+    }
+
+    #[test]
+    fn parses_distinct_preview_screenshots_and_deduplicates() {
+        let media = serde_json::json!([
+            {
+                "_sType": "image",
+                "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods/",
+                "_sFile": "one.jpg",
+                "_sFile530": "530-90_one.jpg"
+            },
+            {
+                "_sType": "image",
+                "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+                "_sFile": "two.jpg"
+            },
+            {
+                "_sType": "image",
+                "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+                "_sFile": "two.jpg"
+            }
+        ]);
+        let (preview, shots) = parse_preview_media(Some(&media));
+        assert_eq!(
+            preview.as_deref(),
+            Some("https://images.gamebanana.com/img/ss/mods/530-90_one.jpg")
+        );
+        assert_eq!(
+            shots,
+            vec![
+                "https://images.gamebanana.com/img/ss/mods/one.jpg",
+                "https://images.gamebanana.com/img/ss/mods/two.jpg",
+            ]
+        );
     }
 }

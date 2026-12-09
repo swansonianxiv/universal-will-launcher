@@ -70,7 +70,6 @@ export const api = {
 
   getModConflicts: (gameId: string) => invoke<ModConflict[]>("get_mod_conflicts", { gameId }),
   deployGameMods: (gameId: string) => invoke<DeployResult>("deploy_game_mods", { gameId }),
-  cleanGameMods: (gameId: string) => invoke<string[]>("clean_game_mods", { gameId }),
   launchGame: (gameId: string, modded: boolean) =>
     invoke<string>("launch_game_cmd", { gameId, modded }),
 
@@ -117,8 +116,6 @@ export const api = {
       parentCategoryId,
     }),
   gbClearCache: () => invoke<void>("gb_clear_cache"),
-  gbFetchModDetails: (modelType: string, modId: number) =>
-    invoke<GameBananaModSummary>("gb_fetch_mod_details", { modelType, modId }),
   gbDownloadAndInstall: (params: {
     gameId: string;
     modSummary: GameBananaModSummary;
@@ -128,6 +125,5 @@ export const api = {
     invoke<DeepLinkResolved>("resolve_unverum_uri", { rawUri }),
 
   registerProtocol: () => invoke<ProtocolStatus>("register_protocol"),
-  getProtocolStatus: () => invoke<ProtocolStatus>("get_protocol_status"),
   getModsStorageDir: () => invoke<string>("get_mods_storage_dir"),
 };

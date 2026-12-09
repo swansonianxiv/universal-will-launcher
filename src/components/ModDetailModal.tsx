@@ -47,19 +47,32 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   installingFileId,
 }) => {
   const [imgIdx, setImgIdx] = useState(0);
+  const [imgLoading, setImgLoading] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
+  const images = mod
+    ? mod.screenshots.length > 0
+      ? mod.screenshots
+      : mod.previewImage
+        ? [mod.previewImage]
+        : []
+    : [];
+  const safeIdx = imgIdx < images.length ? imgIdx : 0;
+  const currentImgUrl = images[safeIdx] ?? null;
+
+  // Reset carousel and focus only when switching to a different mod (not when parent re-renders)
   useEffect(() => {
     if (!mod) return;
     setImgIdx(0);
+    setImgLoading(false);
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
-    // Move focus into the modal so keyboard/scroll targets the modal immediately
     dialogRef.current?.focus();
 
-    // Lock background <main> scroll while modal is open
     const mainEl = document.querySelector("main");
     const prevOverflow = mainEl?.style.overflowY ?? "";
     if (mainEl) {
@@ -68,7 +81,15 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        onCloseRef.current();
+      } else if (e.key === "ArrowLeft" && images.length > 1) {
+        e.preventDefault();
+        setImgLoading(true);
+        setImgIdx((i) => (i - 1 + images.length) % images.length);
+      } else if (e.key === "ArrowRight" && images.length > 1) {
+        e.preventDefault();
+        setImgLoading(true);
+        setImgIdx((i) => (i + 1) % images.length);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -79,13 +100,20 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
         mainEl.style.overflowY = prevOverflow;
       }
     };
-  }, [mod, onClose]);
+  }, [mod?.id, mod?.modelType, images.length]);
+
+  // Preload adjacent screenshots so next/prev switches immediately
+  useEffect(() => {
+    if (images.length <= 1) return;
+    const nextUrl = images[(safeIdx + 1) % images.length];
+    const prevUrl = images[(safeIdx - 1 + images.length) % images.length];
+    for (const url of [nextUrl, prevUrl]) {
+      const preload = new Image();
+      preload.src = url;
+    }
+  }, [safeIdx, images]);
 
   if (!mod) return null;
-
-  const images =
-    mod.screenshots.length > 0 ? mod.screenshots : mod.previewImage ? [mod.previewImage] : [];
-  const safeIdx = imgIdx < images.length ? imgIdx : 0;
 
   const fullText = mod.textHtml ? formatModText(mod.textHtml) : "";
   const shortDesc = mod.description?.trim() || "";
@@ -176,23 +204,49 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 space-y-6"
         >
           {/* Screenshot Carousel */}
-          {images.length > 0 && (
+          {currentImgUrl && (
             <div className="relative rounded-xl overflow-hidden bg-[var(--bg-base)] border border-[var(--border-subtle)] aspect-video max-h-80 flex items-center justify-center">
+              {imgLoading && (
+                <Loader2
+                  className="w-5 h-5 animate-spin text-[var(--text-muted)] absolute"
+                  strokeWidth={1.5}
+                />
+              )}
               <img
-                src={images[safeIdx]}
-                alt={mod.name}
-                className="w-full h-full object-contain"
+                key={currentImgUrl}
+                ref={(el) => {
+                  if (el?.complete && el.naturalWidth > 0) setImgLoading(false);
+                }}
+                src={currentImgUrl}
+                alt={`${mod.name} (${safeIdx + 1}/${images.length})`}
+                onLoad={() => setImgLoading(false)}
+                onError={() => setImgLoading(false)}
+                className={`w-full h-full object-contain transition-opacity duration-150 ${
+                  imgLoading ? "opacity-0" : "opacity-100"
+                }`}
               />
               {images.length > 1 && (
                 <>
                   <button
-                    onClick={() => setImgIdx((i) => (i - 1 + images.length) % images.length)}
+                    type="button"
+                    aria-label="Previous image"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setImgLoading(true);
+                      setImgIdx((i) => (i - 1 + images.length) % images.length);
+                    }}
                     className="absolute left-3 w-8 h-8 rounded-lg bg-black/75 hover:bg-black/90 text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
                   </button>
                   <button
-                    onClick={() => setImgIdx((i) => (i + 1) % images.length)}
+                    type="button"
+                    aria-label="Next image"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setImgLoading(true);
+                      setImgIdx((i) => (i + 1) % images.length);
+                    }}
                     className="absolute right-3 w-8 h-8 rounded-lg bg-black/75 hover:bg-black/90 text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
                   >
                     <ChevronRight className="w-4 h-4" strokeWidth={1.5} />

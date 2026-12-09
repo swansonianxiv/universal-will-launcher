@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, Link2, Loader2 } from "lucide-react";
 import type { DeepLinkResolved, InstalledGame } from "../types";
@@ -20,12 +20,29 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
 }) => {
   const [selectedGameId, setSelectedGameId] = useState<string>("");
   const [installing, setInstalling] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (resolved) {
       setSelectedGameId(resolved.matchedGameId || games[0]?.id || "");
     }
   }, [resolved, games]);
+
+  useEffect(() => {
+    if (!resolved) return;
+    const mainEl = document.querySelector("main");
+    const prevOverflow = mainEl?.style.overflowY ?? "";
+    if (mainEl) mainEl.style.overflowY = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (mainEl) mainEl.style.overflowY = prevOverflow;
+    };
+  }, [resolved]);
 
   if (!resolved) return null;
 
@@ -44,9 +61,12 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
 
   return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      onWheel={(e) => e.stopPropagation()}
       className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
     >
       <div className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden">

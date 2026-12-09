@@ -76,6 +76,38 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   const catsReqRef = useRef(0);
   const subCountsReqRef = useRef(0);
   const feedReqRef = useRef(0);
+  const avgLoadMsRef = useRef(1800);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [loadEtaSec, setLoadEtaSec] = useState<number | null>(null);
+
+  const isBusyLoading = loading || loadingCats;
+
+  useEffect(() => {
+    if (!isBusyLoading) {
+      setLoadProgress(0);
+      setLoadEtaSec(null);
+      return;
+    }
+    const startedAt = performance.now();
+    const expectedMs = Math.max(600, avgLoadMsRef.current);
+    setLoadProgress(8);
+    setLoadEtaSec(Math.max(0.1, expectedMs / 1000));
+
+    const timer = window.setInterval(() => {
+      const elapsed = performance.now() - startedAt;
+      const ratio = elapsed / expectedMs;
+      // Smooth ease-out up to 85% within expected time, then gentle creep to 95%
+      const pct =
+        ratio <= 1
+          ? Math.round(8 + (1 - Math.pow(1 - ratio, 2)) * 77)
+          : Math.min(95, Math.round(85 + (1 - Math.exp(-(ratio - 1) * 0.7)) * 10));
+      setLoadProgress(pct);
+      const remSec = (expectedMs - elapsed) / 1000;
+      setLoadEtaSec(remSec > 0.15 ? remSec : 0);
+    }, 80);
+
+    return () => window.clearInterval(timer);
+  }, [isBusyLoading]);
 
   const gbId = activeGame?.gamebananaId ?? null;
   const isSparkingZero = gbId === 21179;
@@ -183,6 +215,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   const loadFeed = useCallback(async () => {
     if (!gbId) return;
     const reqId = ++feedReqRef.current;
+    const startedAt = performance.now();
     setLoading(true);
     setError(null);
     try {
@@ -200,6 +233,11 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         hideColorz: isSparkingZero ? hideColorz : false,
       });
       if (reqId === feedReqRef.current) {
+        const elapsed = performance.now() - startedAt;
+        avgLoadMsRef.current = Math.min(
+          10000,
+          Math.max(500, avgLoadMsRef.current * 0.6 + elapsed * 0.4),
+        );
         setRecords(res.records);
         setTotalPages(res.totalPages);
         setTotalRecords(res.totalRecords);
@@ -231,6 +269,8 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   useEffect(() => {
     loadFeed();
   }, [loadFeed]);
+
+  const handleCloseModal = useCallback(() => setSelectedMod(null), []);
 
   if (!activeGame) {
     return (
@@ -742,6 +782,42 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         )}
       </div>
 
+      {/* Loading Progress Bar (only visible while fetching from GameBanana) */}
+      {isBusyLoading && (
+        <div
+          role="progressbar"
+          aria-valuenow={loadProgress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="flex items-center gap-2 text-[var(--text-secondary)] truncate">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)] shrink-0" strokeWidth={1.5} />
+              <span className="truncate">
+                {activeSearch.trim()
+                  ? `Searching "${activeSearch.trim()}"…`
+                  : loadingCats && !loading
+                    ? "Loading categories…"
+                    : `Loading ${modelType.toLowerCase()}s (page ${page})…`}
+              </span>
+            </span>
+            <span className="font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+              {loadEtaSec !== null && loadEtaSec > 0
+                ? `~${loadEtaSec.toFixed(1)}s left · `
+                : "Almost done · "}
+              {loadProgress}%
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-[var(--bg-base)] overflow-hidden">
+            <div
+              className="h-full w-full origin-left bg-[var(--accent-indicator)] transition-transform duration-150"
+              style={{ transform: `scaleX(${loadProgress / 100})` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Error State */}
       {error && (
         <div className="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--danger)]/35 flex items-center justify-between gap-3 text-xs text-[var(--danger)]">
@@ -917,7 +993,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
       <ModDetailModal
         mod={selectedMod}
-        onClose={() => setSelectedMod(null)}
+        onClose={handleCloseModal}
         onInstallFile={handleModalInstall}
         installingFileId={installingFileId}
       />

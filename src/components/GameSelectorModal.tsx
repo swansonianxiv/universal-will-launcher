@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -48,6 +48,23 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
   const [customName, setCustomName] = useState("");
   const [customGbId, setCustomGbId] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const mainEl = document.querySelector("main");
+    const prevOverflow = mainEl?.style.overflowY ?? "";
+    if (mainEl) mainEl.style.overflowY = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (mainEl) mainEl.style.overflowY = prevOverflow;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -96,9 +113,12 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
 
   return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      onWheel={(e) => e.stopPropagation()}
       className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
     >
       <div className="w-full max-w-2xl rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[85vh]">

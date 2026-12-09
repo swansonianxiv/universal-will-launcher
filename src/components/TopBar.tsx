@@ -48,6 +48,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!profileOpen) return;
     const onClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
@@ -55,7 +56,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     };
     document.addEventListener("mousedown", onClickOutside);
     return () => document.removeEventListener("mousedown", onClickOutside);
-  }, []);
+  }, [profileOpen]);
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
 

@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Return all candidate Steam root folders on Linux (native, symlinked, Flatpak, Snap, plus user-added)
-pub fn discover_steam_roots(custom_roots: &[String]) -> Vec<PathBuf> {
+/// Return all candidate Steam root folders on Linux (native, symlinked, Flatpak, Snap)
+pub fn discover_steam_roots() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         candidates.push(home.join(".local/share/Steam"));
@@ -20,11 +20,6 @@ pub fn discover_steam_roots(custom_roots: &[String]) -> Vec<PathBuf> {
         candidates.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
         candidates.push(home.join(".var/app/com.valvesoftware.Steam/.steam/steam"));
         candidates.push(home.join("snap/steam/common/.local/share/Steam"));
-    }
-    for custom in custom_roots {
-        if !custom.trim().is_empty() {
-            candidates.push(PathBuf::from(custom.trim()));
-        }
     }
 
     let mut seen = HashSet::new();
@@ -198,14 +193,14 @@ fn discover_heroic_games() -> Vec<(Option<String>, PathBuf)> {
 
 /// Automatically scan all Steam libraries, Heroic Games Launcher, and custom user directories
 /// for supported and generic Unreal Engine games.
-pub fn scan_all_games(custom_steam_roots: &[String], custom_scan_dirs: &[String]) -> Vec<InstalledGame> {
+pub fn scan_all_games(custom_scan_dirs: &[String]) -> Vec<InstalledGame> {
     let mut detected: Vec<InstalledGame> = Vec::new();
     let mut seen_install_dirs: HashSet<PathBuf> = HashSet::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let catalog = builtin_game_catalog();
 
     // 1. Scan all Steam libraries via appmanifest_*.acf
-    let steam_roots = discover_steam_roots(custom_steam_roots);
+    let steam_roots = discover_steam_roots();
     for root in steam_roots {
         let libraries = parse_steam_library_folders(&root);
         for steamapps in libraries {

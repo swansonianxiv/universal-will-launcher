@@ -175,7 +175,6 @@ export interface AppSettings {
   theme: string;
   deployMode: DeployMode;
   customScanDirs: string[];
-  customSteamRoots: string[];
   showNsfwMods: boolean;
   autoDeployOnLaunch: boolean;
   autoRegisterProtocol: boolean;

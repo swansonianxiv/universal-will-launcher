@@ -61,6 +61,13 @@ const COMMON_ROOT_CATEGORIES = [
   "Other/Misc",
 ];
 
+function getModRootCategory(m: ModItem): string {
+  return (
+    m.rootCategory ||
+    (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized")
+  );
+}
+
 export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   activeGame,
   mods,
@@ -115,9 +122,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   const availableRootCategories = useMemo(() => {
     const counts = new Map<string, number>();
     for (const m of mods) {
-      const root =
-        m.rootCategory ||
-        (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
+      const root = getModRootCategory(m);
       counts.set(root, (counts.get(root) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -126,11 +131,8 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   const availableCharacters = useMemo(() => {
     const counts = new Map<string, number>();
     for (const m of mods) {
-      if (categoryFilter !== "all") {
-        const root =
-          m.rootCategory ||
-          (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
-        if (root !== categoryFilter) continue;
+      if (categoryFilter !== "all" && getModRootCategory(m) !== categoryFilter) {
+        continue;
       }
       if (m.subCategory) {
         counts.set(m.subCategory, (counts.get(m.subCategory) || 0) + 1);
@@ -146,17 +148,21 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
 
   const { enabledCount, disabledCount, priorityPrefixMap } = useMemo(() => {
     const map = new Map<string, string>();
+    const enabledPakMods: ModItem[] = [];
     let enabled = 0;
-    let enabledIdx = 0;
     for (const m of prioritySortedMods) {
       if (m.enabled) {
         enabled++;
         if (m.paks.some((p) => p.enabled)) {
-          map.set(m.id, formatPriorityPrefix(enabledIdx));
-          enabledIdx++;
+          enabledPakMods.push(m);
         }
       }
     }
+    // Mirror deploy_mods: later alphabetical folders win in UE4/UE5, so #01 gets the last letter
+    const total = enabledPakMods.length;
+    enabledPakMods.forEach((m, i) => {
+      map.set(m.id, formatPriorityPrefix(total - 1 - i));
+    });
     return {
       enabledCount: enabled,
       disabledCount: prioritySortedMods.length - enabled,
@@ -172,11 +178,8 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
         if (statusFilter === "disabled" && m.enabled) return false;
         if (statusFilter === "conflicts" && !conflictingModIds.has(m.id)) return false;
 
-        if (categoryFilter !== "all") {
-          const root =
-            m.rootCategory ||
-            (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
-          if (root !== categoryFilter) return false;
+        if (categoryFilter !== "all" && getModRootCategory(m) !== categoryFilter) {
+          return false;
         }
         if (characterFilter !== "all" && m.subCategory !== characterFilter) return false;
 

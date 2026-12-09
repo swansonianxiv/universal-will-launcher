@@ -206,22 +206,82 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate an extracted staging tree so malicious archives cannot escape via symlinks or `..`.
+fn verify_staged_tree(staging_dir: &Path) -> Result<(), String> {
+    let canon_root = fs::canonicalize(staging_dir)
+        .map_err(|e| format!("Failed resolving staging dir: {}", e))?;
+    for entry in WalkDir::new(staging_dir).follow_links(false) {
+        let entry = entry.map_err(|e| format!("Failed inspecting extracted files: {}", e))?;
+        if entry.path_is_symlink() {
+            return Err(format!(
+                "Archive rejected: contains unsafe symbolic link '{}'",
+                entry.file_name().to_string_lossy()
+            ));
+        }
+        let canon = fs::canonicalize(entry.path())
+            .map_err(|e| format!("Failed verifying extracted path: {}", e))?;
+        if !canon.starts_with(&canon_root) {
+            return Err("Archive rejected: entry escapes destination directory".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Run an external archive extractor inside a clean sibling staging folder, verify no
+/// symlinks or path-traversal entries escaped, then move verified contents into `dest_dir`.
+fn extract_safely_via_staging<F>(dest_dir: &Path, extract_fn: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let parent = dest_dir.parent().unwrap_or_else(|| Path::new("."));
+    let stage = parent.join(format!(".uwl-stage-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+    fs::create_dir_all(&stage)
+        .map_err(|e| format!("Failed creating staging directory: {}", e))?;
+
+    let result = (|| {
+        extract_fn(&stage)?;
+        verify_staged_tree(&stage)?;
+        fs::create_dir_all(dest_dir)
+            .map_err(|e| format!("Failed creating destination directory: {}", e))?;
+        for entry in fs::read_dir(&stage).map_err(|e| format!("Failed reading staging dir: {}", e))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let dst = dest_dir.join(entry.file_name());
+            if fs::rename(entry.path(), &dst).is_err() {
+                if entry.path().is_dir() {
+                    copy_dir_recursive(&entry.path(), &dst)?;
+                } else {
+                    fs::copy(entry.path(), &dst)
+                        .map_err(|e| format!("Failed moving extracted file: {}", e))?;
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
 fn extract_with_tar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let bin = find_in_path("bsdtar")
         .or_else(|| find_in_path("tar"))
         .ok_or_else(|| "Neither `bsdtar` nor `tar` was found on PATH.".to_string())?;
-    let output = clean_external_command(&bin)
-        .arg("-xf")
-        .arg(archive_path)
-        .arg("-C")
-        .arg(dest_dir)
-        .output()
-        .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{} extraction failed: {}", bin.display(), stderr));
-    }
-    Ok(())
+    extract_safely_via_staging(dest_dir, |stage| {
+        let output = clean_external_command(&bin)
+            .arg("--no-same-owner")
+            .arg("--no-same-permissions")
+            .arg("-xf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(stage)
+            .output()
+            .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("{} extraction failed: {}", bin.display(), stderr));
+        }
+        Ok(())
+    })
 }
 
 fn find_7z_binary() -> Option<PathBuf> {
@@ -235,19 +295,22 @@ fn find_7z_binary() -> Option<PathBuf> {
 
 fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     if let Some(bin) = find_7z_binary() {
-        let output = clean_external_command(&bin)
-            .arg("x")
-            .arg("-y")
-            .arg(format!("-o{}", dest_dir.to_string_lossy()))
-            .arg(archive_path)
-            .output()
-            .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
+        return extract_safely_via_staging(dest_dir, |stage| {
+            let output = clean_external_command(&bin)
+                .arg("x")
+                .arg("-y")
+                .arg("-snl")
+                .arg(format!("-o{}", stage.to_string_lossy()))
+                .arg(archive_path)
+                .output()
+                .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("{} extraction failed: {}", bin.display(), stderr));
-        }
-        return Ok(());
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("{} extraction failed: {}", bin.display(), stderr));
+            }
+            Ok(())
+        });
     }
     if find_in_path("bsdtar").is_some() {
         return extract_with_tar(archive_path, dest_dir);
@@ -257,15 +320,24 @@ fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
 
 fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     if let Some(unrar_bin) = find_in_path("unrar") {
-        let output = clean_external_command(&unrar_bin)
-            .arg("x")
-            .arg("-o+")
-            .arg("-y")
-            .arg(archive_path)
-            .arg(dest_dir)
-            .output()
-            .map_err(|e| format!("Failed running unrar: {}", e))?;
-        if output.status.success() {
+        let res = extract_safely_via_staging(dest_dir, |stage| {
+            // `unrar x` requires a trailing slash on the destination directory path.
+            let stage_with_slash = format!("{}/", stage.to_string_lossy().trim_end_matches('/'));
+            let output = clean_external_command(&unrar_bin)
+                .arg("x")
+                .arg("-o+")
+                .arg("-y")
+                .arg(archive_path)
+                .arg(&stage_with_slash)
+                .output()
+                .map_err(|e| format!("Failed running unrar: {}", e))?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).to_string())
+            }
+        });
+        if res.is_ok() {
             return Ok(());
         }
     }
@@ -690,10 +762,75 @@ fn copy_dir_with_color_rename(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Clean all Unverum-deployed files for a game (used before deploying or when launching Vanilla).
+const DEPLOY_MANIFEST_FILE: &str = ".uwl_manifest.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct DeployManifest {
+    fingerprint: String,
+    expected_paks: usize,
+    #[serde(default)]
+    ue4ss_mod_dirs: Vec<String>,
+}
+
+const UE4SS_BUILTIN_DIRS: &[&str] = &[
+    "cheatmanagerenablermod",
+    "actordumpermod",
+    "consolecommandsmod",
+    "consoleenablermod",
+    "splitscreenmod",
+    "linetracemod",
+    "bpmodloadermod",
+    "bpml_genericfunctions",
+    "jsbluaprofilermod",
+    "shared",
+    "keybinds",
+];
+
+fn update_ue4ss_mods_txt(ue4ss_mods_dir: &Path, add_dirs: &[String], remove_dirs: &[String]) {
+    let mods_txt = ue4ss_mods_dir.join("mods.txt");
+    let Ok(content) = fs::read_to_string(&mods_txt) else {
+        return;
+    };
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+
+    if !remove_dirs.is_empty() {
+        lines.retain(|line| {
+            let key = line.split(':').next().unwrap_or("").trim();
+            !remove_dirs.iter().any(|r| r.eq_ignore_ascii_case(key))
+        });
+    }
+
+    for dir in add_dirs {
+        let already = lines.iter().any(|line| {
+            let key = line.split(':').next().unwrap_or("").trim();
+            key.eq_ignore_ascii_case(dir)
+        });
+        if !already {
+            let insert_at = lines
+                .iter()
+                .position(|l| l.trim_start().to_lowercase().starts_with("keybinds"))
+                .unwrap_or(lines.len());
+            lines.insert(insert_at, format!("{} : 1", dir));
+        }
+    }
+
+    let mut out = lines.join("\n");
+    out.push('\n');
+    let _ = fs::write(&mods_txt, out);
+}
+
+/// Clean all deployed files for a game (used before deploying or when launching Vanilla).
 pub fn clean_deployed_mods(game: &InstalledGame) -> Result<Vec<String>, String> {
     let mut logs = Vec::new();
     let mods_dir = Path::new(&game.mods_deploy_dir);
+
+    // Read previously deployed UE4SS subfolders before removing ~mods
+    let prev_ue4ss_dirs: Vec<String> = fs::read_to_string(mods_dir.join(DEPLOY_MANIFEST_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str::<DeployManifest>(&s).ok())
+        .map(|m| m.ue4ss_mod_dirs)
+        .unwrap_or_default();
+
     if mods_dir.exists() {
         fs::remove_dir_all(mods_dir)
             .map_err(|e| format!("Failed cleaning ~mods folder: {}", e))?;
@@ -707,6 +844,29 @@ pub fn clean_deployed_mods(game: &InstalledGame) -> Result<Vec<String>, String> 
     if logic_mods.is_dir() {
         let _ = fs::remove_dir_all(&logic_mods);
         logs.push("Cleaned Paks/LogicMods".into());
+    }
+
+    // Clean previously deployed UE4SS script mod subfolders and their mods.txt entries
+    if !prev_ue4ss_dirs.is_empty() {
+        if let Some(ref bin) = game.binaries_dir {
+            let ue4ss_mods_dir = PathBuf::from(bin).join("Mods");
+            if ue4ss_mods_dir.is_dir() {
+                for name in &prev_ue4ss_dirs {
+                    if UE4SS_BUILTIN_DIRS.contains(&name.to_lowercase().as_str()) {
+                        continue;
+                    }
+                    let target = ue4ss_mods_dir.join(name);
+                    if target.is_dir() {
+                        let _ = fs::remove_dir_all(&target);
+                    }
+                }
+                update_ue4ss_mods_txt(&ue4ss_mods_dir, &[], &prev_ue4ss_dirs);
+                logs.push(format!(
+                    "Cleaned {} deployed UE4SS mod(s)",
+                    prev_ue4ss_dirs.len()
+                ));
+            }
+        }
     }
 
     // Clean SZModLib Mods folder for Sparking! ZERO
@@ -732,10 +892,8 @@ pub fn clean_deployed_mods(game: &InstalledGame) -> Result<Vec<String>, String> 
     Ok(logs)
 }
 
-const DEPLOY_MANIFEST_FILE: &str = ".uwl_manifest.json";
-
 /// Compute a deterministic fingerprint of the exact active mod loadout so repeated launches
-/// with unchanged mods can skip redundant clean + multi-GB re-copying.
+/// with unchanged pure-pak mods can skip redundant clean + multi-GB re-copying.
 pub fn compute_deploy_fingerprint(
     game: &InstalledGame,
     mods: &[ModItem],
@@ -746,7 +904,7 @@ pub fn compute_deploy_fingerprint(
 
     let mut lines = Vec::with_capacity(enabled.len() + 2);
     lines.push(format!(
-        "v1|mode={:?}|sig={}|utoc={}|sz={}",
+        "v2|mode={:?}|sig={}|utoc={}|sz={}",
         mode, game.uses_sig, game.uses_utoc, game.supports_sz_modlib
     ));
 
@@ -782,43 +940,48 @@ pub fn compute_deploy_fingerprint(
     lines.join("\n")
 }
 
-/// Returns `true` when `~mods/.uwl_manifest.json` matches the current loadout and expected
-/// deployed files are still present on disk.
+/// Returns `true` when `~mods/.uwl_manifest.json` matches the current pure-pak loadout and
+/// the exact expected number of `.pak` files are still present on disk.
 pub fn is_deploy_up_to_date(
     game: &InstalledGame,
     mods: &[ModItem],
     mode: &DeployMode,
 ) -> bool {
+    // Non-pak mods (UE4SS scripts, SZModLib plugins, loose Movies/Sound) always rebuild cleanly
+    // so edits to loose files inside mod folders are never skipped.
+    if mods
+        .iter()
+        .any(|m| m.enabled && (m.has_ue4ss || m.has_sz_modlib || m.has_asset_replacements))
+    {
+        return false;
+    }
+
     let mods_dir = Path::new(&game.mods_deploy_dir);
     let manifest_path = mods_dir.join(DEPLOY_MANIFEST_FILE);
-    let Ok(saved) = fs::read_to_string(&manifest_path) else {
+    let Ok(saved_raw) = fs::read_to_string(&manifest_path) else {
         return false;
     };
-    if saved != compute_deploy_fingerprint(game, mods, mode) {
+    let Ok(manifest) = serde_json::from_str::<DeployManifest>(&saved_raw) else {
+        return false;
+    };
+    if manifest.fingerprint != compute_deploy_fingerprint(game, mods, mode) {
         return false;
     }
-    // Sanity-check that if any enabled mod has enabled paks, ~mods still contains at least one .pak
-    let expects_paks = mods
-        .iter()
-        .any(|m| m.enabled && m.paks.iter().any(|p| p.enabled));
-    if expects_paks {
-        let has_deployed_pak = WalkDir::new(mods_dir)
-            .max_depth(4)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .any(|e| {
-                e.file_type().is_file()
-                    && e.path()
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(|ext| ext.eq_ignore_ascii_case("pak"))
-                        .unwrap_or(false)
-            });
-        if !has_deployed_pak {
-            return false;
-        }
-    }
-    true
+
+    let deployed_pak_count = WalkDir::new(mods_dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_type().is_file()
+                && e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext.eq_ignore_ascii_case("pak"))
+                    .unwrap_or(false)
+        })
+        .count();
+
+    deployed_pak_count == manifest.expected_paks
 }
 
 /// Build/deploy all enabled mods in priority order into the game directory —
@@ -861,8 +1024,11 @@ pub fn deploy_mods(
         );
     }
 
+    // In UE4/UE5 ~mods, later alphabetical folders override earlier ones (b/ beats a/),
+    // so reverse the priority-sorted list so #01 at the top gets the highest-precedence prefix.
     let mut enabled_mods: Vec<&ModItem> = mods.iter().filter(|m| m.enabled).collect();
     enabled_mods.sort_by_key(|m| m.priority);
+    enabled_mods.reverse();
 
     let mut folder_letter: u8 = b'a';
     let mut tildes: usize = 0;
@@ -874,6 +1040,7 @@ pub fn deploy_mods(
     let mut sz_mods = 0usize;
     let mut replaced_assets = 0usize;
     let mut zs_json_files: Vec<String> = Vec::new();
+    let mut deployed_ue4ss_dirs: Vec<String> = Vec::new();
     let mut used_sz_modlib = false;
     let mut used_dbcolorz = false;
 
@@ -986,99 +1153,115 @@ pub fn deploy_mods(
             }
         }
 
-        // 3. Deploy UE4SS and LogicMods directories
-        for entry in WalkDir::new(mod_root).into_iter().filter_map(|e| e.ok()) {
-            if !entry.file_type().is_dir() {
-                continue;
-            }
-            let dname = entry.file_name().to_string_lossy().to_lowercase();
-            if dname.ends_with("ue4ss") {
-                if let Some(ref target_ue4ss) = ue4ss_mods_dir {
+        // 3. Deploy UE4SS and LogicMods directories (skip disk walk for pure-pak mods)
+        if m.has_ue4ss || m.has_logic_mods {
+            for entry in WalkDir::new(mod_root).into_iter().filter_map(|e| e.ok()) {
+                if !entry.file_type().is_dir() {
+                    continue;
+                }
+                let dname = entry.file_name().to_string_lossy().to_lowercase();
+                if dname.ends_with("ue4ss") {
+                    if let Some(ref target_ue4ss) = ue4ss_mods_dir {
+                        if let Ok(top_entries) = fs::read_dir(entry.path()) {
+                            for top in top_entries.flatten() {
+                                if top.path().is_dir() {
+                                    let sub_name = top.file_name().to_string_lossy().to_string();
+                                    if !UE4SS_BUILTIN_DIRS.contains(&sub_name.to_lowercase().as_str())
+                                        && !deployed_ue4ss_dirs.contains(&sub_name)
+                                    {
+                                        deployed_ue4ss_dirs.push(sub_name);
+                                    }
+                                }
+                            }
+                        }
+                        for f in WalkDir::new(entry.path()).into_iter().filter_map(|e| e.ok()) {
+                            if !f.file_type().is_file() {
+                                continue;
+                            }
+                            if f.file_name().to_string_lossy().eq_ignore_ascii_case("mods.txt") {
+                                continue;
+                            }
+                            if let Ok(rel) = f.path().strip_prefix(entry.path()) {
+                                place_file(f.path(), &target_ue4ss.join(rel), &DeployMode::Copy)?;
+                            }
+                        }
+                        ue4ss_mods += 1;
+                        logs.push(format!("Deployed UE4SS files from '{}'", m.name));
+                    }
+                } else if dname.ends_with("logicmods") {
                     for f in WalkDir::new(entry.path()).into_iter().filter_map(|e| e.ok()) {
                         if !f.file_type().is_file() {
                             continue;
                         }
-                        if f.file_name().to_string_lossy().eq_ignore_ascii_case("mods.txt") {
-                            continue;
-                        }
                         if let Ok(rel) = f.path().strip_prefix(entry.path()) {
-                            place_file(f.path(), &target_ue4ss.join(rel), &DeployMode::Copy)?;
+                            place_file(f.path(), &logic_mods_dir.join(rel), mode)?;
                         }
                     }
                     ue4ss_mods += 1;
-                    logs.push(format!("Deployed UE4SS files from '{}'", m.name));
+                    logs.push(format!("Deployed LogicMods from '{}'", m.name));
                 }
-            } else if dname.ends_with("logicmods") {
-                for f in WalkDir::new(entry.path()).into_iter().filter_map(|e| e.ok()) {
-                    if !f.file_type().is_file() {
-                        continue;
-                    }
-                    if let Ok(rel) = f.path().strip_prefix(entry.path()) {
-                        place_file(f.path(), &logic_mods_dir.join(rel), mode)?;
-                    }
-                }
-                ue4ss_mods += 1;
-                logs.push(format!("Deployed LogicMods from '{}'", m.name));
             }
         }
 
         // 4. Deploy ZeroSpark / DBColorZ JSONs and Movies / Splash / Sound asset replacements
-        for entry in WalkDir::new(mod_root).into_iter().filter_map(|e| e.ok()) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if sz_plugin_dirs.iter().any(|d| path.starts_with(d)) {
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_lowercase())
-                .unwrap_or_default();
+        if m.has_asset_replacements || (game.supports_sz_modlib && m.has_sz_modlib) {
+            for entry in WalkDir::new(mod_root).into_iter().filter_map(|e| e.ok()) {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                if sz_plugin_dirs.iter().any(|d| path.starts_with(d)) {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_lowercase())
+                    .unwrap_or_default();
 
-            match ext.as_str() {
-                "usm" | "mp4" => {
-                    for sub in ["Movies", "Movie"] {
-                        replaced_assets += replace_matching_assets(path, &content_dir.join(sub));
+                match ext.as_str() {
+                    "usm" | "mp4" => {
+                        for sub in ["Movies", "Movie"] {
+                            replaced_assets += replace_matching_assets(path, &content_dir.join(sub));
+                        }
                     }
-                }
-                "bmp" => {
-                    replaced_assets += replace_matching_assets(path, &content_dir.join("Splash"));
-                }
-                "awb" => {
-                    for sub in ["Sound", "CriWareData"] {
-                        replaced_assets += replace_matching_assets(path, &content_dir.join(sub));
+                    "bmp" => {
+                        replaced_assets += replace_matching_assets(path, &content_dir.join("Splash"));
                     }
-                }
-                "json" if game.supports_sz_modlib => {
-                    let fname = entry.file_name().to_string_lossy();
-                    if fname.eq_ignore_ascii_case("mod.json") {
-                        continue;
+                    "awb" => {
+                        for sub in ["Sound", "CriWareData"] {
+                            replaced_assets += replace_matching_assets(path, &content_dir.join(sub));
+                        }
                     }
-                    if let Ok(text) = fs::read_to_string(path) {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                            if val.get("ZeroSparkVersion").is_some() {
-                                fs::create_dir_all(&zs_json_dir).ok();
-                                let dst = zs_json_dir.join(fname.as_ref());
-                                if fs::copy(path, &dst).is_ok() {
-                                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                                        zs_json_files.push(stem.to_string());
+                    "json" if game.supports_sz_modlib => {
+                        let fname = entry.file_name().to_string_lossy();
+                        if fname.eq_ignore_ascii_case("mod.json") {
+                            continue;
+                        }
+                        if let Ok(text) = fs::read_to_string(path) {
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if val.get("ZeroSparkVersion").is_some() {
+                                    fs::create_dir_all(&zs_json_dir).ok();
+                                    let dst = zs_json_dir.join(fname.as_ref());
+                                    if fs::copy(path, &dst).is_ok() {
+                                        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                                            zs_json_files.push(stem.to_string());
+                                        }
+                                        sz_mods += 1;
                                     }
-                                    sz_mods += 1;
-                                }
-                            } else if val.get("presetName").is_some() {
-                                fs::create_dir_all(&sz_color_dir).ok();
-                                let dst = next_unique_color_path(&sz_color_dir.join(fname.as_ref()));
-                                if fs::copy(path, &dst).is_ok() {
-                                    used_dbcolorz = true;
-                                    sz_mods += 1;
+                                } else if val.get("presetName").is_some() {
+                                    fs::create_dir_all(&sz_color_dir).ok();
+                                    let dst = next_unique_color_path(&sz_color_dir.join(fname.as_ref()));
+                                    if fs::copy(path, &dst).is_ok() {
+                                        used_dbcolorz = true;
+                                        sz_mods += 1;
+                                    }
                                 }
                             }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
@@ -1141,8 +1324,24 @@ pub fn deploy_mods(
         }
     }
 
-    let fingerprint = compute_deploy_fingerprint(game, mods, mode);
-    let _ = fs::write(mods_deploy_dir.join(DEPLOY_MANIFEST_FILE), fingerprint);
+    if !deployed_ue4ss_dirs.is_empty() {
+        if let Some(ref target_ue4ss) = ue4ss_mods_dir {
+            update_ue4ss_mods_txt(target_ue4ss, &deployed_ue4ss_dirs, &[]);
+            logs.push(format!(
+                "Registered {} UE4SS mod(s) in mods.txt",
+                deployed_ue4ss_dirs.len()
+            ));
+        }
+    }
+
+    let manifest = DeployManifest {
+        fingerprint: compute_deploy_fingerprint(game, mods, mode),
+        expected_paks: deployed_paks,
+        ue4ss_mod_dirs: deployed_ue4ss_dirs,
+    };
+    if let Ok(json) = serde_json::to_string(&manifest) {
+        let _ = fs::write(mods_deploy_dir.join(DEPLOY_MANIFEST_FILE), json);
+    }
 
     logs.push(format!(
         "Build finished: {} mod(s), {} pak(s), {} sig(s).",
@@ -1227,14 +1426,16 @@ mod tests {
         assert_eq!(res.deployed_mods, 2);
         assert_eq!(res.deployed_paks, 2);
         assert_eq!(res.copied_sigs, 2);
-        assert!(mods_deploy_dir.join("a/ModOne/GokuSkin_9_P.pak").is_file());
-        assert!(mods_deploy_dir.join("a/ModOne/GokuSkin_9_P.sig").is_file());
-        assert!(mods_deploy_dir.join("a/ModOne/GokuSkin_9_P.utoc").is_file());
-        assert!(mods_deploy_dir.join("a/ModOne/GokuSkin_9_P.ucas").is_file());
-        assert!(mods_deploy_dir.join("b/ModTwo/GokuSkin_P_9_P.pak").is_file());
+        // Priority 0 (ModOne, #01 at top) gets `b/` so it overrides priority 1 (ModTwo, `a/`) in UE4/UE5.
+        assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.pak").is_file());
+        assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.sig").is_file());
+        assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.utoc").is_file());
+        assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.ucas").is_file());
+        assert!(mods_deploy_dir.join("a/ModTwo/GokuSkin_P_9_P.pak").is_file());
 
         clean_deployed_mods(&game).unwrap();
         assert!(!mods_deploy_dir.join("a").exists());
+        assert!(!mods_deploy_dir.join("b").exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -1316,6 +1517,83 @@ mod tests {
         assert_eq!(fs::read(&deployed_sig).unwrap(), b"VALID_GAME_SIG");
         assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.utoc").is_file());
         assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.ucas").is_file());
+        // Deleting a deployed pak must invalidate the smart deploy cache
+        fs::remove_file(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.pak")).unwrap();
+        assert!(!is_deploy_up_to_date(&game, &[item], &DeployMode::Copy));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn staging_verification_rejects_symlinks() {
+        let tmp = std::env::temp_dir().join(format!("unverum-stage-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/passwd", tmp.join("evil.pak")).unwrap();
+            assert!(verify_staged_tree(&tmp).is_err());
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn registers_and_cleans_ue4ss_mods_in_mods_txt() {
+        let tmp = std::env::temp_dir().join(format!("unverum-ue4ss-test-{}", uuid::Uuid::new_v4()));
+        let game_dir = tmp.join("Game");
+        let paks_dir = game_dir.join("RED/Content/Paks");
+        let bin_dir = game_dir.join("RED/Binaries/Win64");
+        let ue4ss_mods = bin_dir.join("Mods");
+        fs::create_dir_all(&paks_dir).unwrap();
+        fs::create_dir_all(&ue4ss_mods).unwrap();
+        fs::write(ue4ss_mods.join("mods.txt"), "ConsoleEnablerMod : 1\nKeybinds : 1\n").unwrap();
+
+        let mod_dir = tmp.join("mods/FrameData");
+        fs::create_dir_all(mod_dir.join("ue4ss/FrameDataMod/Scripts")).unwrap();
+        fs::write(mod_dir.join("ue4ss/FrameDataMod/Scripts/main.lua"), b"-- lua").unwrap();
+
+        let item = inspect_mod_folder("ggst", "FrameData", &mod_dir, 0, None, None);
+        assert!(item.has_ue4ss);
+
+        let game = InstalledGame {
+            id: "ggst".into(),
+            definition_id: Some("ggst".into()),
+            name: "Guilty Gear -Strive-".into(),
+            short_name: "GG Strive".into(),
+            engine: "UE4".into(),
+            install_dir: game_dir.to_string_lossy().into(),
+            paks_dir: paks_dir.to_string_lossy().into(),
+            mods_deploy_dir: paks_dir.join("~mods").to_string_lossy().into(),
+            content_dir: game_dir.join("RED/Content").to_string_lossy().into(),
+            binaries_dir: Some(bin_dir.to_string_lossy().into()),
+            executable_path: None,
+            steam_app_id: Some("1384160".into()),
+            gamebanana_id: Some(11534),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: false,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+        };
+
+        deploy_mods(&game, &[item], &DeployMode::Copy).unwrap();
+        assert!(ue4ss_mods.join("FrameDataMod/Scripts/main.lua").is_file());
+        let txt_after_deploy = fs::read_to_string(ue4ss_mods.join("mods.txt")).unwrap();
+        assert!(txt_after_deploy.contains("FrameDataMod : 1"));
+
+        clean_deployed_mods(&game).unwrap();
+        assert!(!ue4ss_mods.join("FrameDataMod").exists());
+        let txt_after_clean = fs::read_to_string(ue4ss_mods.join("mods.txt")).unwrap();
+        assert!(!txt_after_clean.contains("FrameDataMod"));
+        assert!(txt_after_clean.contains("ConsoleEnablerMod : 1"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

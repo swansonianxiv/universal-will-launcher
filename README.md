@@ -20,7 +20,7 @@ A native Linux mod manager for Unreal Engine 4 & 5 games inspired by [Unverum](h
   - Local **My Mods** filtering & sorting by Type, Character/Subcategory, Load Order, Size, and inline custom tagging.
   - One-click XDG `.desktop` registration for `unverum://` links (AppImage-aware via `$APPIMAGE`).
 - **Forced Per-Game Modded Launch Helpers**
-  - **Launch Modded** automatically deploys your loadout and forces required launch flags & environments per game (e.g., `-fileopenlog` for *Granblue Fantasy Versus: Rising*, *Guilty Gear -Strive-*, *Sparking! ZERO*, *GBVS*, *DNF Duel*, *Scarlet Nexus* via `steam -applaunch`, and automatic **Direct Proton** launch with `WINEDLLOVERRIDES` when UE4SS/ASI/hook DLLs or DBFZ's EAC-bypass binary are detected).
+  - **Launch Modded** automatically deploys your loadout and forces required launch flags & environments per game (e.g., `-fileopenlog` for *Granblue Fantasy Versus: Rising*, *Sparking! ZERO*, *GBVS*, *DNF Duel*, *Scarlet Nexus* via `steam -applaunch`, clean Steam launch for *Guilty Gear -Strive-*, and automatic **Direct Proton** launch via Steam Linux Runtime Sniper / `umu-run` with `WINEDLLOVERRIDES` when UE4SS/ASI/hook DLLs or DBFZ's EAC-bypass binary are detected).
   - **Launch Vanilla** cleans `~mods`, restores `.bak` files, and launches cleanly without forced mod flags.
   - Optional 1-click **Sync to Steam** button writes forced launch options safely into Steam's `localconfig.vdf` (with backup) so launching straight from Steam UI also works.
 

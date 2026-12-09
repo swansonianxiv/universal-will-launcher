@@ -1,4 +1,12 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  useImperativeHandle,
+  forwardRef,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -37,13 +45,71 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "slate-cobalt",
   deployMode: "copy",
   customScanDirs: [],
-  customSteamRoots: [],
   showNsfwMods: false,
   autoDeployOnLaunch: true,
   autoRegisterProtocol: true,
   selectedGameId: null,
   activeProfiles: {},
 };
+
+interface ToastHostHandle {
+  push: (title: string, variant?: ToastMessage["variant"], description?: string) => void;
+}
+
+const ToastHost = forwardRef<ToastHostHandle>(function ToastHost(_props, ref) {
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      push(title, variant = "info", description) {
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        setToasts((prev) => [...prev.slice(-4), { id, title, description, variant }]);
+        window.setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, 4500);
+      },
+    }),
+    [],
+  );
+
+  return (
+    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className="pointer-events-auto rounded-xl px-4 py-3 bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-start gap-2.5 text-xs"
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
+              t.variant === "success"
+                ? "bg-[var(--success)]"
+                : t.variant === "error"
+                  ? "bg-[var(--danger)]"
+                  : t.variant === "warning"
+                    ? "bg-[var(--warning)]"
+                    : "bg-[var(--accent-indicator)]"
+            }`}
+          />
+          <div className="flex-1 min-w-0">
+            <div className="font-medium text-[var(--text-primary)] leading-snug">{t.title}</div>
+            {t.description && (
+              <div className="text-xs text-[var(--text-secondary)] mt-0.5 break-words">
+                {t.description}
+              </div>
+            )}
+          </div>
+          <button
+            onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+            className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+});
 
 export function App() {
   const [booting, setBooting] = useState(true);
@@ -59,7 +125,7 @@ export function App() {
   const [health, setHealth] = useState<GameHealthStatus | null>(null);
   const [conflicts, setConflicts] = useState<ModConflict[]>([]);
   const [downloads, setDownloads] = useState<DownloadTaskEvent[]>([]);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastHostRef = useRef<ToastHostHandle>(null);
 
   const [gameSelectorOpen, setGameSelectorOpen] = useState(false);
   const [deepLinkModal, setDeepLinkModal] = useState<DeepLinkResolved | null>(null);
@@ -69,11 +135,7 @@ export function App() {
 
   const pushToast = useCallback(
     (title: string, variant: ToastMessage["variant"] = "info", description?: string) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-4), { id, title, description, variant }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4500);
+      toastHostRef.current?.push(title, variant, description);
     },
     [],
   );
@@ -769,8 +831,6 @@ export function App() {
         totalModCount={activeGameMods.length}
         conflictCount={conflicts.length}
         activeDownloadCount={activeDownloads}
-        protocolStatus={protocolStatus}
-        onRegisterProtocol={handleRegisterProtocol}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
@@ -925,43 +985,7 @@ export function App() {
         }}
       />
 
-      {/* Toast Stack */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="pointer-events-auto rounded-xl px-4 py-3 bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-start gap-2.5 text-xs"
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${
-                t.variant === "success"
-                  ? "bg-[var(--success)]"
-                  : t.variant === "error"
-                    ? "bg-[var(--danger)]"
-                    : t.variant === "warning"
-                      ? "bg-[var(--warning)]"
-                      : "bg-[var(--accent-indicator)]"
-              }`}
-            />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium text-[var(--text-primary)] leading-snug">
-                {t.title}
-              </div>
-              {t.description && (
-                <div className="text-xs text-[var(--text-secondary)] mt-0.5 break-words">
-                  {t.description}
-                </div>
-              )}
-            </div>
-            <button
-              onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-          </div>
-        ))}
-      </div>
+      <ToastHost ref={toastHostRef} />
     </div>
   );
 }

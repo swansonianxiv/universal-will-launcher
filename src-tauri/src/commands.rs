@@ -7,14 +7,14 @@ use crate::models::{
     GameHealthStatus, InstalledGame, LaunchMode, ModConflict, ModItem, ModProfile, ProtocolStatus,
 };
 use crate::mods::{
-    clean_deployed_mods, deploy_mods, detect_conflicts, extract_or_import_source,
-    inspect_mod_folder, split_category_parts, unique_mod_destination, write_mod_metadata_json,
-    UnverumModJson,
+    deploy_mods, detect_conflicts, extract_or_import_source, inspect_mod_folder,
+    split_category_parts, unique_mod_destination, write_mod_metadata_json, UnverumModJson,
 };
 use crate::steam;
 use crate::storage::{
     apply_profile_to_mods, decode_profile_share_code, encode_profile_share_code,
-    ensure_default_profile, save_state_to_disk, sync_active_profile_from_mods, AppState,
+    ensure_default_profile, mods_root_dir, save_state_to_disk, sync_active_profile_from_mods,
+    AppState, ShareableProfileCode,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -109,17 +109,11 @@ fn backfill_mod_categories(mods: &mut [ModItem]) {
 
 #[tauri::command]
 pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let (custom_steam_roots, custom_scan_dirs) = {
-        let data = state.lock();
-        (
-            data.settings.custom_steam_roots.clone(),
-            data.settings.custom_scan_dirs.clone(),
-        )
-    };
+    let custom_scan_dirs = state.lock().settings.custom_scan_dirs.clone();
 
     let (scanned, steam_roots, protocol_status) = tauri::async_runtime::spawn_blocking(move || {
-        let scanned = steam::scan_all_games(&custom_steam_roots, &custom_scan_dirs);
-        let steam_roots: Vec<String> = steam::discover_steam_roots(&custom_steam_roots)
+        let scanned = steam::scan_all_games(&custom_scan_dirs);
+        let steam_roots: Vec<String> = steam::discover_steam_roots()
             .into_iter()
             .map(|p| p.to_string_lossy().to_string())
             .collect();
@@ -162,16 +156,10 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
 
 #[tauri::command]
 pub async fn scan_games(state: State<'_, AppState>) -> Result<Vec<InstalledGame>, String> {
-    let (custom_steam_roots, custom_scan_dirs) = {
-        let data = state.lock();
-        (
-            data.settings.custom_steam_roots.clone(),
-            data.settings.custom_scan_dirs.clone(),
-        )
-    };
+    let custom_scan_dirs = state.lock().settings.custom_scan_dirs.clone();
 
     let scanned = tauri::async_runtime::spawn_blocking(move || {
-        steam::scan_all_games(&custom_steam_roots, &custom_scan_dirs)
+        steam::scan_all_games(&custom_scan_dirs)
     })
     .await
     .map_err(|e| format!("Game scan task failed: {}", e))?;
@@ -289,21 +277,17 @@ pub async fn get_game_health(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<GameHealthStatus, String> {
-    let (game, steam_roots) = {
+    let game = {
         let data = state.lock();
-        let game = data
-            .games
+        data.games
             .iter()
             .find(|g| g.id == game_id)
             .cloned()
-            .ok_or_else(|| "Game not found".to_string())?;
-        (game, data.settings.custom_steam_roots.clone())
+            .ok_or_else(|| "Game not found".to_string())?
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        launcher::inspect_game_health(&game, &steam_roots)
-    })
-    .await
-    .map_err(|e| format!("Health check failed: {}", e))
+    tauri::async_runtime::spawn_blocking(move || launcher::inspect_game_health(&game))
+        .await
+        .map_err(|e| format!("Health check failed: {}", e))
 }
 
 #[tauri::command]
@@ -311,21 +295,17 @@ pub async fn sync_steam_launch_options_cmd(
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<String, String> {
-    let (game, steam_roots) = {
+    let game = {
         let data = state.lock();
-        let game = data
-            .games
+        data.games
             .iter()
             .find(|g| g.id == game_id)
             .cloned()
-            .ok_or_else(|| "Game not found".to_string())?;
-        (game, data.settings.custom_steam_roots.clone())
+            .ok_or_else(|| "Game not found".to_string())?
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        launcher::sync_steam_launch_options(&game, &steam_roots)
-    })
-    .await
-    .map_err(|e| format!("Steam sync task failed: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || launcher::sync_steam_launch_options(&game))
+        .await
+        .map_err(|e| format!("Steam sync task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -533,22 +513,44 @@ pub fn update_mod_categories(
     Ok(updated)
 }
 
-#[tauri::command]
-pub fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, String> {
-    let mut data = state.lock();
-    let pos = data
-        .mods
-        .iter()
-        .position(|m| m.id == mod_id)
-        .ok_or_else(|| "Mod not found".to_string())?;
-    let removed = data.mods.remove(pos);
-    let path = Path::new(&removed.folder_path);
-    if path.is_dir() {
-        let _ = fs::remove_dir_all(path);
+/// Safely remove mod directories only if their canonical path resides strictly inside `base_root`.
+fn safe_remove_mod_dirs_within(paths: &[PathBuf], base_root: &Path) {
+    let Ok(canon_root) = fs::canonicalize(base_root) else {
+        return;
+    };
+    for p in paths {
+        if !p.is_dir() {
+            continue;
+        }
+        if let Ok(canon_target) = fs::canonicalize(p) {
+            if canon_target != canon_root && canon_target.starts_with(&canon_root) {
+                let _ = fs::remove_dir_all(&canon_target);
+            }
+        }
     }
-    sync_active_profile_from_mods(&mut data, &removed.game_id);
-    save_state_to_disk(&data)?;
-    Ok(removed.game_id)
+}
+
+#[tauri::command]
+pub async fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, String> {
+    let (removed_game_id, path_to_remove) = {
+        let mut data = state.lock();
+        let pos = data
+            .mods
+            .iter()
+            .position(|m| m.id == mod_id)
+            .ok_or_else(|| "Mod not found".to_string())?;
+        let removed = data.mods.remove(pos);
+        sync_active_profile_from_mods(&mut data, &removed.game_id);
+        save_state_to_disk(&data)?;
+        (removed.game_id, PathBuf::from(removed.folder_path))
+    };
+
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        safe_remove_mod_dirs_within(&[path_to_remove], &mods_root_dir());
+    })
+    .await;
+
+    Ok(removed_game_id)
 }
 
 #[tauri::command]
@@ -610,11 +612,7 @@ pub async fn bulk_delete_mods(
     };
 
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        for p in paths_to_remove {
-            if p.is_dir() {
-                let _ = fs::remove_dir_all(&p);
-            }
-        }
+        safe_remove_mod_dirs_within(&paths_to_remove, &mods_root_dir());
     })
     .await;
 
@@ -675,32 +673,13 @@ pub async fn deploy_game_mods(
 }
 
 #[tauri::command]
-pub async fn clean_game_mods(
-    state: State<'_, AppState>,
-    game_id: String,
-) -> Result<Vec<String>, String> {
-    let _deploy_guard = state.deploy_lock.lock().await;
-    let game = {
-        let data = state.lock();
-        data.games
-            .iter()
-            .find(|g| g.id == game_id)
-            .cloned()
-            .ok_or_else(|| "Game not found".to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || clean_deployed_mods(&game))
-        .await
-        .map_err(|e| format!("Clean task failed: {}", e))?
-}
-
-#[tauri::command]
 pub async fn launch_game_cmd(
     state: State<'_, AppState>,
     game_id: String,
     modded: bool,
 ) -> Result<String, String> {
     let _deploy_guard = state.deploy_lock.lock().await;
-    let (game, game_mods, mode, auto_deploy, steam_roots) = {
+    let (game, game_mods, mode, auto_deploy) = {
         let data = state.lock();
         let game = data
             .games
@@ -719,12 +698,11 @@ pub async fn launch_game_cmd(
             game_mods,
             data.settings.deploy_mode.clone(),
             data.settings.auto_deploy_on_launch,
-            data.settings.custom_steam_roots.clone(),
         )
     };
 
     let msg = tauri::async_runtime::spawn_blocking(move || {
-        launcher::launch_game(&game, &game_mods, &mode, modded, auto_deploy, &steam_roots)
+        launcher::launch_game(&game, &game_mods, &mode, modded, auto_deploy)
     })
     .await
     .map_err(|e| format!("Launch task failed: {}", e))??;
@@ -890,21 +868,10 @@ pub fn export_profile_code(
     encode_profile_share_code(profile, &game_mods)
 }
 
-#[tauri::command]
-pub fn import_profile_code(
-    state: State<'_, AppState>,
-    game_id: String,
-    code: String,
-) -> Result<ImportedProfileResult, String> {
-    let decoded = decode_profile_share_code(&code)?;
-    let mut data = state.lock();
-    let game_mods: Vec<ModItem> = data
-        .mods
-        .iter()
-        .filter(|m| m.game_id == game_id)
-        .cloned()
-        .collect();
-
+fn match_shared_profile_mods(
+    decoded: &ShareableProfileCode,
+    game_mods: &[ModItem],
+) -> (Vec<crate::models::ProfileModState>, Vec<String>) {
     let mut mod_states: Vec<crate::models::ProfileModState> = Vec::new();
     let mut matched_ids = std::collections::HashSet::new();
     let mut missing_mods = Vec::new();
@@ -935,6 +902,26 @@ pub fn import_profile_code(
             missing_mods.push(shared.name.clone());
         }
     }
+
+    (mod_states, missing_mods)
+}
+
+#[tauri::command]
+pub fn import_profile_code(
+    state: State<'_, AppState>,
+    game_id: String,
+    code: String,
+) -> Result<ImportedProfileResult, String> {
+    let decoded = decode_profile_share_code(&code)?;
+    let mut data = state.lock();
+    let game_mods: Vec<ModItem> = data
+        .mods
+        .iter()
+        .filter(|m| m.game_id == game_id)
+        .cloned()
+        .collect();
+
+    let (mod_states, missing_mods) = match_shared_profile_mods(&decoded, &game_mods);
 
     let matched_count = mod_states.len();
     let now = Utc::now().to_rfc3339();
@@ -1049,14 +1036,6 @@ pub async fn gb_fetch_subcategory_counts(
 #[tauri::command]
 pub fn gb_clear_cache() {
     gamebanana::clear_category_cache();
-}
-
-#[tauri::command]
-pub async fn gb_fetch_mod_details(
-    model_type: String,
-    mod_id: u64,
-) -> Result<GameBananaModSummary, String> {
-    gamebanana::fetch_mod_details(&model_type, mod_id).await
 }
 
 #[tauri::command]
@@ -1261,13 +1240,98 @@ pub async fn register_protocol() -> Result<ProtocolStatus, String> {
 }
 
 #[tauri::command]
-pub async fn get_protocol_status() -> Result<ProtocolStatus, String> {
-    tauri::async_runtime::spawn_blocking(launcher::check_protocol_status)
-        .await
-        .map_err(|e| format!("Protocol status check failed: {}", e))
-}
-
-#[tauri::command]
 pub fn get_mods_storage_dir() -> String {
     crate::storage::mods_root_dir().to_string_lossy().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::ShareableModRef;
+
+    fn sample_mod(id: &str, name: &str, gb_id: Option<u64>) -> ModItem {
+        ModItem {
+            id: id.into(),
+            game_id: "ggst".into(),
+            name: name.into(),
+            folder_name: name.into(),
+            folder_path: format!("/tmp/{}", id),
+            enabled: true,
+            priority: 0,
+            author: None,
+            description: None,
+            category: None,
+            root_category: None,
+            sub_category: None,
+            version: None,
+            preview_url: None,
+            homepage_url: None,
+            gamebanana_mod_id: gb_id,
+            gamebanana_model_type: Some("Mod".into()),
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: None,
+            size_bytes: 10,
+            paks: vec![],
+            has_ue4ss: false,
+            has_logic_mods: false,
+            has_sz_modlib: false,
+            has_asset_replacements: false,
+            file_count: 1,
+        }
+    }
+
+    #[test]
+    fn matches_shared_profile_by_gb_id_then_name_and_lists_missing() {
+        let installed = vec![
+            sample_mod("m1", "Renamed Locally", Some(543210)),
+            sample_mod("m2", "Clean HUD", None),
+        ];
+        let shared = ShareableProfileCode {
+            name: "Imported".into(),
+            description: String::new(),
+            game_id: "ggst".into(),
+            mods: vec![
+                ShareableModRef {
+                    name: "Original Name".into(),
+                    gb_id: Some(543210),
+                    priority: 0,
+                    disabled_paks: vec!["alt.pak".into()],
+                },
+                ShareableModRef {
+                    name: "clean hud".into(),
+                    gb_id: None,
+                    priority: 1,
+                    disabled_paks: vec![],
+                },
+                ShareableModRef {
+                    name: "Not Installed Skin".into(),
+                    gb_id: Some(999999),
+                    priority: 2,
+                    disabled_paks: vec![],
+                },
+            ],
+        };
+
+        let (matched, missing) = match_shared_profile_mods(&shared, &installed);
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0].mod_id, "m1");
+        assert_eq!(matched[0].disabled_paks, vec!["alt.pak"]);
+        assert_eq!(matched[1].mod_id, "m2");
+        assert_eq!(missing, vec!["Not Installed Skin"]);
+    }
+
+    #[test]
+    fn safe_remove_mod_dirs_refuses_paths_outside_mods_root() {
+        let tmp = std::env::temp_dir().join(format!("unverum-del-test-{}", uuid::Uuid::new_v4()));
+        let mods_root = tmp.join("mods");
+        let inside = mods_root.join("ggst/MyMod");
+        let outside = tmp.join("important_user_dir");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        safe_remove_mod_dirs_within(&[inside.clone(), outside.clone()], &mods_root);
+        assert!(!inside.exists());
+        assert!(outside.is_dir());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

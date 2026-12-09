@@ -79,7 +79,6 @@ pub fn run() {
             commands::bulk_delete_mods,
             commands::get_mod_conflicts,
             commands::deploy_game_mods,
-            commands::clean_game_mods,
             commands::launch_game_cmd,
             commands::create_profile,
             commands::switch_profile,
@@ -93,11 +92,9 @@ pub fn run() {
             commands::gb_fetch_categories,
             commands::gb_fetch_subcategory_counts,
             commands::gb_clear_cache,
-            commands::gb_fetch_mod_details,
             commands::gb_download_and_install,
             commands::resolve_unverum_uri,
             commands::register_protocol,
-            commands::get_protocol_status,
             commands::get_mods_storage_dir,
         ])
         .run(tauri::generate_context!())

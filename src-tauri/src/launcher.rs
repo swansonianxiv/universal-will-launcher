@@ -11,7 +11,6 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 use walkdir::WalkDir;
 
@@ -202,11 +201,8 @@ pub struct DetectedProton {
 }
 
 /// Discover the exact Steam Proton binary and compatdata prefix for a given Steam AppID.
-pub fn resolve_proton_for_game(
-    app_id: Option<&str>,
-    custom_steam_roots: &[String],
-) -> Option<DetectedProton> {
-    let roots = discover_steam_roots(custom_steam_roots);
+pub fn resolve_proton_for_game(app_id: Option<&str>) -> Option<DetectedProton> {
+    let roots = discover_steam_roots();
     let mut compat_data: Option<PathBuf> = None;
     let mut primary_root: Option<PathBuf> = None;
     let mut proton_candidates: Vec<(String, PathBuf, PathBuf)> = Vec::new();
@@ -357,9 +353,9 @@ fn find_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
 }
 
 /// Locate Valve's Steam Linux Runtime 3.0 (sniper) `_v2-entry-point` needed by Proton 8/9/10/Experimental.
-fn find_steam_sniper_entry_point(steam_root: &Path, custom_steam_roots: &[String]) -> Option<PathBuf> {
+fn find_steam_sniper_entry_point(steam_root: &Path) -> Option<PathBuf> {
     let mut roots = vec![steam_root.to_path_buf()];
-    for r in discover_steam_roots(custom_steam_roots) {
+    for r in discover_steam_roots() {
         if !roots.contains(&r) {
             roots.push(r);
         }
@@ -379,9 +375,9 @@ fn find_steam_sniper_entry_point(steam_root: &Path, custom_steam_roots: &[String
 }
 
 /// Find Steam's `userdata/<uid>/config/localconfig.vdf` files on disk.
-fn find_steam_localconfigs(custom_steam_roots: &[String]) -> Vec<PathBuf> {
+fn find_steam_localconfigs() -> Vec<PathBuf> {
     let mut configs = Vec::new();
-    for root in discover_steam_roots(custom_steam_roots) {
+    for root in discover_steam_roots() {
         let userdata = root.join("userdata");
         if let Ok(entries) = fs::read_dir(&userdata) {
             for entry in entries.flatten() {
@@ -395,36 +391,223 @@ fn find_steam_localconfigs(custom_steam_roots: &[String]) -> Vec<PathBuf> {
     configs
 }
 
+/// Find the byte range `(body_start, body_end)` inside a Valve KeyValues (VDF) block
+/// `"<key>" { ... }`, properly handling nested `{ ... }` sub-blocks and escaped quotes `\"`.
+fn find_vdf_block_range(vdf: &str, key: &str, search_start: usize, search_end: usize) -> Option<(usize, usize)> {
+    let bytes = vdf.as_bytes();
+    let mut i = search_start;
+    let end = search_end.min(bytes.len());
+    let mut depth: i32 = 0;
+
+    while i < end {
+        match bytes[i] {
+            b'"' => {
+                // Parse a quoted VDF token (respecting \" escapes)
+                let tok_start = i + 1;
+                i += 1;
+                while i < end {
+                    if bytes[i] == b'\\' && i + 1 < end {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i >= end {
+                    break;
+                }
+                let tok = &vdf[tok_start..i];
+                i += 1; // consume closing '"'
+
+                if depth == 0 && tok.eq_ignore_ascii_case(key) {
+                    // Skip whitespace/comments to see if the next token is '{'
+                    let mut j = i;
+                    while j < end && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < end && bytes[j] == b'{' {
+                        let body_start = j + 1;
+                        let mut k = body_start;
+                        let mut inner_depth = 1i32;
+                        let mut in_str = false;
+                        while k < end && inner_depth > 0 {
+                            if in_str {
+                                if bytes[k] == b'\\' && k + 1 < end {
+                                    k += 2;
+                                    continue;
+                                }
+                                if bytes[k] == b'"' {
+                                    in_str = false;
+                                }
+                            } else {
+                                match bytes[k] {
+                                    b'"' => in_str = true,
+                                    b'{' => inner_depth += 1,
+                                    b'}' => inner_depth -= 1,
+                                    _ => {}
+                                }
+                            }
+                            k += 1;
+                        }
+                        if inner_depth == 0 {
+                            return Some((body_start, k - 1));
+                        }
+                    }
+                }
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth = (depth - 1).max(0);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Locate the `Software -> Valve -> Steam -> apps -> "<app_id>"` block in `localconfig.vdf`,
+/// falling back to any nested `apps -> "<app_id>"` block if top-level casing differs.
+fn find_steam_app_block_in_localconfig(vdf: &str, app_id: &str) -> Option<(usize, usize)> {
+    let mut range = (0, vdf.len());
+    if let Some(root) = find_vdf_block_range(vdf, "UserLocalConfigStore", range.0, range.1) {
+        range = root;
+    }
+    for key in ["Software", "Valve", "Steam", "apps"] {
+        if let Some(next) = find_vdf_block_range(vdf, key, range.0, range.1) {
+            range = next;
+        } else {
+            return None;
+        }
+    }
+    find_vdf_block_range(vdf, app_id, range.0, range.1)
+}
+
+/// Find a direct key's `"LaunchOptions"` value byte range `(val_start, val_end)` at depth 0 inside an app block.
+fn find_vdf_direct_value_range(vdf: &str, body_start: usize, body_end: usize, key: &str) -> Option<(usize, usize)> {
+    let bytes = vdf.as_bytes();
+    let mut i = body_start;
+    let mut depth: i32 = 0;
+
+    let read_quoted = |pos: &mut usize| -> Option<(usize, usize)> {
+        while *pos < body_end && bytes[*pos].is_ascii_whitespace() {
+            *pos += 1;
+        }
+        if *pos >= body_end || bytes[*pos] != b'"' {
+            return None;
+        }
+        *pos += 1;
+        let start = *pos;
+        while *pos < body_end {
+            if bytes[*pos] == b'\\' && *pos + 1 < body_end {
+                *pos += 2;
+                continue;
+            }
+            if bytes[*pos] == b'"' {
+                let end = *pos;
+                *pos += 1;
+                return Some((start, end));
+            }
+            *pos += 1;
+        }
+        None
+    };
+
+    while i < body_end {
+        match bytes[i] {
+            b'"' => {
+                let Some((ks, ke)) = read_quoted(&mut i) else {
+                    break;
+                };
+                let kstr = &vdf[ks..ke];
+                while i < body_end && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < body_end && bytes[i] == b'"' {
+                    if let Some((vs, ve)) = read_quoted(&mut i) {
+                        if depth == 0 && kstr.eq_ignore_ascii_case(key) {
+                            return Some((vs, ve));
+                        }
+                    }
+                }
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth = (depth - 1).max(0);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn unescape_vdf_string(s: &str) -> String {
+    s.replace("\\\"", "\"").replace("\\\\", "\\")
+}
+
+fn check_localconfig_synced_in_text(
+    vdf: &str,
+    app_id: &str,
+    forced_args: &[String],
+    effective_dlls: &[String],
+) -> bool {
+    let Some((bs, be)) = find_steam_app_block_in_localconfig(vdf, app_id) else {
+        return false;
+    };
+    let Some((vs, ve)) = find_vdf_direct_value_range(vdf, bs, be, "LaunchOptions") else {
+        return false;
+    };
+    let opts = unescape_vdf_string(&vdf[vs..ve]);
+    let all_args = forced_args.iter().all(|a| opts.contains(a));
+    let all_dlls = effective_dlls.iter().all(|d| opts.contains(d));
+    all_args && all_dlls
+}
+
+fn update_localconfig_launch_options(vdf: &str, app_id: &str, desired_escaped: &str) -> Option<String> {
+    let (bs, be) = find_steam_app_block_in_localconfig(vdf, app_id)?;
+    if let Some((vs, ve)) = find_vdf_direct_value_range(vdf, bs, be, "LaunchOptions") {
+        let mut out = String::with_capacity(vdf.len() + desired_escaped.len());
+        out.push_str(&vdf[..vs]);
+        out.push_str(desired_escaped);
+        out.push_str(&vdf[ve..]);
+        return Some(out);
+    }
+    let body_trimmed_end = vdf[bs..be].trim_end().len() + bs;
+    let mut out = String::with_capacity(vdf.len() + desired_escaped.len() + 64);
+    out.push_str(&vdf[..body_trimmed_end]);
+    out.push_str(&format!(
+        "\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"{}\"\n\t\t\t\t\t",
+        desired_escaped
+    ));
+    out.push_str(&vdf[be..]);
+    Some(out)
+}
+
 fn check_localconfig_synced(
     app_id: Option<&str>,
     forced_args: &[String],
     effective_dlls: &[String],
-    custom_steam_roots: &[String],
 ) -> bool {
     let Some(aid) = app_id else {
         return false;
     };
-    let configs = find_steam_localconfigs(custom_steam_roots);
+    let configs = find_steam_localconfigs();
     if configs.is_empty() {
         return false;
     }
-    let block_re = match Regex::new(&format!(
-        r#""{}"\s*\{{[^}}]*?"LaunchOptions"\s+"([^"]*)""#,
-        regex::escape(aid)
-    )) {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
-
     for cfg in configs {
         if let Ok(text) = fs::read_to_string(&cfg) {
-            if let Some(cap) = block_re.captures(&text) {
-                let opts = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-                let all_args = forced_args.iter().all(|a| opts.contains(a));
-                let all_dlls = effective_dlls.iter().all(|d| opts.contains(d));
-                if all_args && all_dlls {
-                    return true;
-                }
+            if check_localconfig_synced_in_text(&text, aid, forced_args, effective_dlls) {
+                return true;
             }
         }
     }
@@ -470,21 +653,17 @@ fn resolve_target_executable(
 }
 
 /// Compute the exact effective modded launch plan for UI preview and execution.
-pub fn compute_modded_launch_plan(
-    game: &InstalledGame,
-    custom_steam_roots: &[String],
-) -> ModdedLaunchPlan {
+pub fn compute_modded_launch_plan(game: &InstalledGame) -> ModdedLaunchPlan {
     let forced_args = collect_forced_mod_args(game);
     let (detected_hook_dlls, effective_dll_overrides, wine_dll_overrides_env) =
         collect_effective_dll_overrides(game);
-    let proton = resolve_proton_for_game(game.steam_app_id.as_deref(), custom_steam_roots);
+    let proton = resolve_proton_for_game(game.steam_app_id.as_deref());
     let steam_launch_options_line =
         build_steam_launch_options_line(&forced_args, wine_dll_overrides_env.as_deref());
     let steam_localconfig_synced = check_localconfig_synced(
         game.steam_app_id.as_deref(),
         &forced_args,
         &effective_dll_overrides,
-        custom_steam_roots,
     );
 
     let has_dbfz_eac_bin = game.definition_id.as_deref() == Some("dbfz")
@@ -689,61 +868,38 @@ fn auto_select_steam_or_proton(
 }
 
 /// Sync the game's forced modded LaunchOptions directly into Steam's `localconfig.vdf`
-/// (creating a `.unverum.bak` backup first) so launching directly from Steam UI also applies them.
-pub fn sync_steam_launch_options(
-    game: &InstalledGame,
-    custom_steam_roots: &[String],
-) -> Result<String, String> {
+/// (creating a `.unverum.bak` backup first and writing atomically via a temp file).
+pub fn sync_steam_launch_options(game: &InstalledGame) -> Result<String, String> {
     let app_id = game
         .steam_app_id
         .as_deref()
         .ok_or_else(|| "This game does not have a Steam AppID.".to_string())?;
-    let plan = compute_modded_launch_plan(game, custom_steam_roots);
+    let plan = compute_modded_launch_plan(game);
     let desired_line = plan.steam_launch_options_line.replace('"', "\\\"");
 
-    let configs = find_steam_localconfigs(custom_steam_roots);
+    let configs = find_steam_localconfigs();
     if configs.is_empty() {
         return Err("No Steam userdata/config/localconfig.vdf found.".into());
     }
-
-    static LAUNCH_OPT_RE: OnceLock<Regex> = OnceLock::new();
-    let app_block_re = Regex::new(&format!(
-        r#"("{}"\s*\{{)([^}}]*?)(\}})"#,
-        regex::escape(app_id)
-    ))
-    .map_err(|e| e.to_string())?;
-    let launch_opt_re = LAUNCH_OPT_RE
-        .get_or_init(|| Regex::new(r#"("LaunchOptions"\s+)"([^"]*)""#).expect("valid launch_opt regex"));
 
     let mut updated_count = 0usize;
     for cfg in &configs {
         let Ok(content) = fs::read_to_string(cfg) else {
             continue;
         };
-        if !app_block_re.is_match(&content) {
+        let Some(replaced) = update_localconfig_launch_options(&content, app_id, &desired_line) else {
             continue;
-        }
+        };
         let bak = PathBuf::from(format!("{}.unverum.bak", cfg.to_string_lossy()));
         if !bak.exists() {
             let _ = fs::copy(cfg, &bak);
         }
 
-        let replaced = app_block_re.replace(&content, |caps: &regex::Captures| {
-            let head = &caps[1];
-            let body = &caps[2];
-            let tail = &caps[3];
-            let new_body = if launch_opt_re.is_match(body) {
-                launch_opt_re
-                    .replace(body, format!("${{1}}\"{}\"", desired_line))
-                    .to_string()
-            } else {
-                format!("{}\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"{}\"\n\t\t\t\t\t", body.trim_end(), desired_line)
-            };
-            format!("{}{}{}", head, new_body, tail)
-        });
-
-        fs::write(cfg, replaced.as_ref())
-            .map_err(|e| format!("Failed writing {}: {}", cfg.display(), e))?;
+        let tmp = PathBuf::from(format!("{}.unverum.tmp", cfg.to_string_lossy()));
+        fs::write(&tmp, replaced)
+            .map_err(|e| format!("Failed writing temp {}: {}", tmp.display(), e))?;
+        fs::rename(&tmp, cfg)
+            .map_err(|e| format!("Failed finalizing {}: {}", cfg.display(), e))?;
         updated_count += 1;
     }
 
@@ -761,10 +917,7 @@ pub fn sync_steam_launch_options(
 }
 
 /// Inspect a game's installation health on Linux (Paks, .sig, UE4SS, ASI loader, DBFZ EAC bypass, SZModLib, launch plan).
-pub fn inspect_game_health(
-    game: &InstalledGame,
-    custom_steam_roots: &[String],
-) -> GameHealthStatus {
+pub fn inspect_game_health(game: &InstalledGame) -> GameHealthStatus {
     let install_path = Path::new(&game.install_dir);
     let paks_path = Path::new(&game.paks_dir);
     let mods_deploy_path = Path::new(&game.mods_deploy_dir);
@@ -832,7 +985,7 @@ pub fn inspect_game_health(
         .map(|root| root.join("Mods").join("SZModLib").join("SZModLib.uplugin").is_file())
         .unwrap_or(false);
 
-    let launch_plan = compute_modded_launch_plan(game, custom_steam_roots);
+    let launch_plan = compute_modded_launch_plan(game);
 
     let mut warnings = Vec::new();
     if !install_exists {
@@ -956,7 +1109,6 @@ fn spawn_direct_proton(
     proton: &DetectedProton,
     forced_args: &[String],
     wine_dll_env: Option<&str>,
-    custom_steam_roots: &[String],
 ) -> Result<String, String> {
     let exe = resolve_target_executable(game, true, true)
         .filter(|p| p.is_file())
@@ -967,7 +1119,7 @@ fn spawn_direct_proton(
 
     // Prefer SteamLinuxRuntime_sniper (required by Proton 8/9/10/Experimental) or umu-run,
     // falling back to bare proton run only if neither runtime wrapper is installed.
-    let sniper = find_steam_sniper_entry_point(&proton.steam_root, custom_steam_roots);
+    let sniper = find_steam_sniper_entry_point(&proton.steam_root);
     let umu = if sniper.is_none() {
         find_in_path("umu-run")
     } else {
@@ -1083,7 +1235,6 @@ pub fn launch_game(
     deploy_mode: &DeployMode,
     modded: bool,
     auto_deploy: bool,
-    custom_steam_roots: &[String],
 ) -> Result<String, String> {
     if modded {
         if auto_deploy && !is_deploy_up_to_date(game, mods, deploy_mode) {
@@ -1098,7 +1249,7 @@ pub fn launch_game(
         }
     }
 
-    let plan = compute_modded_launch_plan(game, custom_steam_roots);
+    let plan = compute_modded_launch_plan(game);
 
     match plan.effective_mode.as_str() {
         "custom-command" => {
@@ -1140,7 +1291,7 @@ pub fn launch_game(
             ))
         }
         "direct-proton" => {
-            let proton = resolve_proton_for_game(game.steam_app_id.as_deref(), custom_steam_roots)
+            let proton = resolve_proton_for_game(game.steam_app_id.as_deref())
                 .ok_or_else(|| {
                     "No Steam Proton installation found for Direct Proton launch. Switch Launch Mode to 'Steam -applaunch' or install Proton in Steam.".to_string()
                 })?;
@@ -1149,7 +1300,6 @@ pub fn launch_game(
                 &proton,
                 &plan.forced_args,
                 plan.wine_dll_overrides_env.as_deref(),
-                custom_steam_roots,
             )?;
             Ok(format!("Launched {} (Modded) via {}.", game.name, detail))
         }
@@ -1470,7 +1620,7 @@ mod tests {
             last_deployed_at: None,
         };
 
-        let plan = compute_modded_launch_plan(&game, &[]);
+        let plan = compute_modded_launch_plan(&game);
         assert_eq!(plan.effective_mode, "steam-applaunch");
         assert_eq!(plan.forced_args, vec!["-fileopenlog"]);
         assert_eq!(plan.command_preview, "steam -applaunch 2157560 -fileopenlog");
@@ -1510,10 +1660,68 @@ mod tests {
             last_deployed_at: None,
         };
 
-        let plan = compute_modded_launch_plan(&game, &[]);
+        let plan = compute_modded_launch_plan(&game);
         assert_eq!(plan.effective_mode, "steam-applaunch");
         assert!(plan.forced_args.is_empty());
         assert_eq!(plan.command_preview, "steam steam://rungameid/1384160");
+    }
+
+    #[test]
+    fn vdf_sync_handles_nested_blocks_and_escaped_quotes_idempotently() {
+        let sample = r#""UserLocalConfigStore"
+{
+	"WebStorage"
+	{
+		"1384160"
+		{
+			"unrelated"		"1"
+		}
+	}
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"1384160"
+					{
+						"cloud"
+						{
+							"last_sync_state"		"synchronized"
+						}
+						"LastPlayed"		"1700000000"
+					}
+				}
+			}
+		}
+	}
+}
+"#;
+        let line = build_steam_launch_options_line(&["-fileopenlog".into()], Some("dwmapi=n,b"));
+        let escaped = line.replace('"', "\\\"");
+
+        // First sync inserts LaunchOptions after nested "cloud" block inside Software/Valve/Steam/apps
+        let once = update_localconfig_launch_options(sample, "1384160", &escaped).unwrap();
+        assert!(check_localconfig_synced_in_text(
+            &once,
+            "1384160",
+            &["-fileopenlog".into()],
+            &["dwmapi".into()]
+        ));
+        assert!(once.contains("\"last_sync_state\"\t\t\"synchronized\""));
+        assert!(!once.contains("\"unrelated\"\t\t\"1\"\n\t\t\t\"LaunchOptions\""));
+
+        // Second sync must be idempotent and not corrupt escaped quotes
+        let twice = update_localconfig_launch_options(&once, "1384160", &escaped).unwrap();
+        assert_eq!(once, twice);
+        assert!(check_localconfig_synced_in_text(
+            &twice,
+            "1384160",
+            &["-fileopenlog".into()],
+            &["dwmapi".into()]
+        ));
     }
 
     #[test]
