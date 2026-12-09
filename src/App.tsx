@@ -462,6 +462,37 @@ export function App() {
     }
   };
 
+  const handleBulkSetModsEnabled = async (modIds: string[], enabled: boolean) => {
+    if (!activeGame || modIds.length === 0) return;
+    try {
+      const updatedGameMods = await api.bulkSetModsEnabled(activeGame.id, modIds, enabled);
+      setAllMods((prev) => [
+        ...prev.filter((m) => m.gameId !== activeGame.id),
+        ...updatedGameMods,
+      ]);
+      pushToast(
+        `${enabled ? "Enabled" : "Disabled"} ${modIds.length} mod${modIds.length === 1 ? "" : "s"}`,
+        "info",
+      );
+    } catch (e) {
+      pushToast("Bulk update failed", "error", String(e));
+    }
+  };
+
+  const handleBulkDeleteMods = async (modIds: string[]) => {
+    if (!activeGame || modIds.length === 0) return;
+    try {
+      const remainingGameMods = await api.bulkDeleteMods(activeGame.id, modIds);
+      setAllMods((prev) => [
+        ...prev.filter((m) => m.gameId !== activeGame.id),
+        ...remainingGameMods,
+      ]);
+      pushToast(`Deleted ${modIds.length} mod${modIds.length === 1 ? "" : "s"}`, "info");
+    } catch (e) {
+      pushToast("Bulk delete failed", "error", String(e));
+    }
+  };
+
   const handleDeploy = async () => {
     if (!activeGame || isDeploying || isLaunching) return;
     setIsDeploying(true);
@@ -572,6 +603,83 @@ export function App() {
     } catch (e) {
       pushToast("Cannot delete profile", "error", String(e));
     }
+  };
+
+  const handleExportProfileCode = async (profileId: string) => {
+    if (!activeGame) return;
+    try {
+      const code = await api.exportProfileCode(activeGame.id, profileId);
+      await navigator.clipboard.writeText(code);
+      pushToast("Copied share code", "success", "Share this uwl1: code to replicate this loadout");
+    } catch (e) {
+      pushToast("Failed exporting share code", "error", String(e));
+    }
+  };
+
+  const handleImportProfileCode = async (code: string) => {
+    if (!activeGame) return;
+    try {
+      const res = await api.importProfileCode(activeGame.id, code);
+      setAllProfiles((prev) => [...prev, res.profile]);
+      setAllMods((prev) => [
+        ...prev.filter((m) => m.gameId !== activeGame.id),
+        ...res.mods,
+      ]);
+      setSettings((s) => ({
+        ...s,
+        activeProfiles: { ...s.activeProfiles, [activeGame.id]: res.profile.id },
+      }));
+      const missingNote =
+        res.missingMods.length > 0
+          ? ` · ${res.missingMods.length} not installed (${res.missingMods.slice(0, 2).join(", ")}${res.missingMods.length > 2 ? "…" : ""})`
+          : "";
+      pushToast(
+        `Imported ${res.profile.name}`,
+        res.missingMods.length > 0 ? "warning" : "success",
+        `${res.matchedCount} mod${res.matchedCount === 1 ? "" : "s"} matched${missingNote}`,
+      );
+    } catch (e) {
+      pushToast("Invalid share code", "error", String(e));
+      throw e;
+    }
+  };
+
+  const handleInstallLinks = async (rawInput: string) => {
+    const links = rawInput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (links.length === 0) return;
+    if (links.length === 1) {
+      await handleIncomingUri(links[0]);
+      return;
+    }
+    let installedCount = 0;
+    let failedCount = 0;
+    for (const link of links) {
+      try {
+        const resolved = await api.resolveUnverumUri(link);
+        const targetGameId = resolved.matchedGameId || activeGame?.id;
+        if (!targetGameId || !resolved.matchedFile) {
+          failedCount++;
+          continue;
+        }
+        const installed = await api.gbDownloadAndInstall({
+          gameId: targetGameId,
+          modSummary: resolved.modSummary,
+          file: resolved.matchedFile,
+        });
+        setAllMods((prev) => [...prev, installed]);
+        installedCount++;
+      } catch {
+        failedCount++;
+      }
+    }
+    pushToast(
+      `Batch import finished`,
+      failedCount > 0 ? "warning" : "success",
+      `${installedCount} installed${failedCount > 0 ? ` · ${failedCount} failed` : ""}`,
+    );
   };
 
   const handleInstallGameBananaFile = async (
@@ -719,6 +827,8 @@ export function App() {
               onRenameMod={handleRenameMod}
               onUpdateModCategories={handleUpdateModCategories}
               onDeleteMod={handleDeleteMod}
+              onBulkSetModsEnabled={handleBulkSetModsEnabled}
+              onBulkDeleteMods={handleBulkDeleteMods}
               onImportArchive={handleImportArchive}
               onImportFolder={handleImportFolder}
               onOpenPath={handleOpenPath}
@@ -753,6 +863,8 @@ export function App() {
               onSwitchProfile={handleSwitchProfile}
               onRenameProfile={handleRenameProfile}
               onDeleteProfile={handleDeleteProfile}
+              onExportProfileCode={handleExportProfileCode}
+              onImportProfileCode={handleImportProfileCode}
             />
           )}
 
@@ -766,7 +878,7 @@ export function App() {
               }
               protocolStatus={protocolStatus}
               onRegisterProtocol={handleRegisterProtocol}
-              onHandleManualUri={handleIncomingUri}
+              onHandleManualUri={handleInstallLinks}
             />
           )}
 

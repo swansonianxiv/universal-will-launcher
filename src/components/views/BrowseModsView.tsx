@@ -802,6 +802,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                       src={mod.previewImage}
                       alt={mod.name}
                       loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   ) : (

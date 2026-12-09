@@ -15,6 +15,7 @@ pub fn discover_steam_roots(custom_roots: &[String]) -> Vec<PathBuf> {
     if let Some(home) = dirs::home_dir() {
         candidates.push(home.join(".local/share/Steam"));
         candidates.push(home.join(".steam/steam"));
+        candidates.push(home.join(".steam/root"));
         candidates.push(home.join(".steam/debian-installation"));
         candidates.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
         candidates.push(home.join(".var/app/com.valvesoftware.Steam/.steam/steam"));
@@ -147,8 +148,56 @@ fn match_definition_by_directory(dir: &Path, catalog: &[GameDefinition]) -> Opti
     None
 }
 
-/// Automatically scan all Steam libraries and custom user directories for Unverum-supported
-/// and generic Unreal Engine games.
+/// Parse Heroic Games Launcher installed JSON files (Epic/Legendary and GOG) for install paths.
+fn parse_heroic_installed_json(content: &str) -> Vec<(Option<String>, PathBuf)> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(content) else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    // Legendary format: { "<appName>": { "title": "...", "install_path": "..." } }
+    if let Some(obj) = val.as_object() {
+        if let Some(installed_arr) = obj.get("installed").and_then(|v| v.as_array()) {
+            // GOG format: { "installed": [ { "appName": "...", "install_path": "..." } ] }
+            for item in installed_arr {
+                if let Some(path) = item.get("install_path").and_then(|v| v.as_str()) {
+                    let title = item.get("title").and_then(|v| v.as_str()).map(str::to_string);
+                    results.push((title, PathBuf::from(path)));
+                }
+            }
+        } else {
+            for entry in obj.values() {
+                if let Some(path) = entry.get("install_path").and_then(|v| v.as_str()) {
+                    let title = entry.get("title").and_then(|v| v.as_str()).map(str::to_string);
+                    results.push((title, PathBuf::from(path)));
+                }
+            }
+        }
+    }
+    results
+}
+
+fn discover_heroic_games() -> Vec<(Option<String>, PathBuf)> {
+    let mut files = Vec::new();
+    if let Some(cfg) = dirs::config_dir() {
+        files.push(cfg.join("heroic/legendaryConfig/legendary/installed.json"));
+        files.push(cfg.join("heroic/gog_store/installed.json"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        let flatpak = home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic");
+        files.push(flatpak.join("legendaryConfig/legendary/installed.json"));
+        files.push(flatpak.join("gog_store/installed.json"));
+    }
+    let mut found = Vec::new();
+    for f in files {
+        if let Ok(text) = fs::read_to_string(&f) {
+            found.extend(parse_heroic_installed_json(&text));
+        }
+    }
+    found
+}
+
+/// Automatically scan all Steam libraries, Heroic Games Launcher, and custom user directories
+/// for supported and generic Unreal Engine games.
 pub fn scan_all_games(custom_steam_roots: &[String], custom_scan_dirs: &[String]) -> Vec<InstalledGame> {
     let mut detected: Vec<InstalledGame> = Vec::new();
     let mut seen_install_dirs: HashSet<PathBuf> = HashSet::new();
@@ -221,7 +270,34 @@ pub fn scan_all_games(custom_steam_roots: &[String], custom_scan_dirs: &[String]
         }
     }
 
-    // 2. Scan custom user directories (both direct game folders and parent folders containing multiple games)
+    // 2. Scan Heroic Games Launcher (Epic / GOG) installs for Unreal Engine games
+    for (title, dir) in discover_heroic_games() {
+        if !dir.is_dir() {
+            continue;
+        }
+        let canon = fs::canonicalize(&dir).unwrap_or(dir);
+        if seen_install_dirs.contains(&canon) {
+            continue;
+        }
+        let def = match_definition_by_directory(&canon, &catalog);
+        if let Some(mut game) = build_installed_game(
+            &canon,
+            def.as_ref(),
+            None,
+            GameSource::CustomDirectory,
+            if def.is_some() { None } else { title },
+            None,
+        ) {
+            if seen_ids.contains(&game.id) {
+                game.id = format!("{}-heroic", game.id);
+            }
+            seen_install_dirs.insert(canon);
+            seen_ids.insert(game.id.clone());
+            detected.push(game);
+        }
+    }
+
+    // 3. Scan custom user directories (both direct game folders and parent folders containing multiple games)
     for raw_dir in custom_scan_dirs {
         let dir = PathBuf::from(raw_dir.trim());
         if !dir.is_dir() {
@@ -379,4 +455,23 @@ pub fn inspect_single_game_directory(
     }
 
     Err("Could not find an Unreal Engine Content/Paks folder inside the selected directory. Select the game's root folder (or its Paks folder directly).".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_heroic_legendary_and_gog_installed_json() {
+        let epic = r#"{"AppA":{"title":"Kingdom Hearts III","install_path":"/games/KH3"}}"#;
+        let epic_res = parse_heroic_installed_json(epic);
+        assert_eq!(epic_res.len(), 1);
+        assert_eq!(epic_res[0].0.as_deref(), Some("Kingdom Hearts III"));
+        assert_eq!(epic_res[0].1, PathBuf::from("/games/KH3"));
+
+        let gog = r#"{"installed":[{"title":"UE Game","install_path":"/games/UE"}]}"#;
+        let gog_res = parse_heroic_installed_json(gog);
+        assert_eq!(gog_res.len(), 1);
+        assert_eq!(gog_res[0].1, PathBuf::from("/games/UE"));
+    }
 }

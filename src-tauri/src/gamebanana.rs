@@ -558,45 +558,75 @@ pub async fn fetch_mod_details(
     parse_mod_record(&json, model_type).ok_or_else(|| "Invalid mod record from GameBanana".into())
 }
 
-/// Parse an Unverum 1-click URI from GameBanana:
-/// `unverum:https://gamebanana.com/mmdl/123456,Mod,543210`
-/// or `unverum://https://gamebanana.com/mmdl/123456,Mod,543210`
+/// Parse an Unverum 1-click URI (`unverum:https://gamebanana.com/mmdl/123456,Mod,543210`)
+/// OR a standard GameBanana web page URL (`https://gamebanana.com/mods/543210`, `/sounds/...`, `/wips/...`).
 pub fn parse_unverum_uri(raw: &str) -> Result<DeepLinkInstallPayload, String> {
     let trimmed = raw.trim();
-    let stripped = trimmed
+
+    if let Some(stripped) = trimmed
         .strip_prefix("unverum://")
         .or_else(|| trimmed.strip_prefix("unverum:"))
-        .ok_or_else(|| format!("Not an unverum: URI: {}", trimmed))?;
+    {
+        let parts: Vec<&str> = stripped.split(',').collect();
+        if parts.len() < 3 {
+            return Err(format!(
+                "Invalid Unverum 1-click link format (expected url,ModelType,ModId): {}",
+                trimmed
+            ));
+        }
 
-    let parts: Vec<&str> = stripped.split(',').collect();
-    if parts.len() < 3 {
-        return Err(format!(
-            "Invalid Unverum 1-click link format (expected url,ModelType,ModId): {}",
-            trimmed
-        ));
+        let download_url = parts[0].trim().to_string();
+        let model_type = parts[1].trim().to_string();
+        let mod_id = parts[2]
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid mod ID in URI: {}", parts[2]))?;
+
+        static FILE_ID_RE: OnceLock<Regex> = OnceLock::new();
+        let file_id = FILE_ID_RE
+            .get_or_init(|| Regex::new(r"(\d+)$").expect("valid file_id regex"))
+            .captures(&download_url)
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<u64>().ok());
+
+        return Ok(DeepLinkInstallPayload {
+            raw_uri: trimmed.to_string(),
+            download_url,
+            model_type,
+            mod_id,
+            file_id,
+        });
     }
 
-    let download_url = parts[0].trim().to_string();
-    let model_type = parts[1].trim().to_string();
-    let mod_id = parts[2]
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| format!("Invalid mod ID in URI: {}", parts[2]))?;
+    // Standard GameBanana submission URL (inspired by Grimoire's direct link paste)
+    static GB_WEB_RE: OnceLock<Regex> = OnceLock::new();
+    let web_re = GB_WEB_RE.get_or_init(|| {
+        Regex::new(r"(?i)^https?://(?:www\.)?gamebanana\.com/(mods|sounds|wips)/(\d+)")
+            .expect("valid gamebanana web url regex")
+    });
+    if let Some(caps) = web_re.captures(trimmed) {
+        let model_type = match caps[1].to_lowercase().as_str() {
+            "sounds" => "Sound",
+            "wips" => "Wip",
+            _ => "Mod",
+        }
+        .to_string();
+        let mod_id = caps[2]
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid GameBanana mod ID in URL: {}", trimmed))?;
+        return Ok(DeepLinkInstallPayload {
+            raw_uri: trimmed.to_string(),
+            download_url: trimmed.to_string(),
+            model_type,
+            mod_id,
+            file_id: None,
+        });
+    }
 
-    static FILE_ID_RE: OnceLock<Regex> = OnceLock::new();
-    let file_id = FILE_ID_RE
-        .get_or_init(|| Regex::new(r"(\d+)$").expect("valid file_id regex"))
-        .captures(&download_url)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<u64>().ok());
-
-    Ok(DeepLinkInstallPayload {
-        raw_uri: trimmed.to_string(),
-        download_url,
-        model_type,
-        mod_id,
-        file_id,
-    })
+    Err(format!(
+        "Unsupported link (paste an unverum: 1-click URI or a gamebanana.com/mods/<id> URL): {}",
+        trimmed
+    ))
 }
 
 /// Download a file from GameBanana with streamed progress events emitted to the UI.
@@ -697,5 +727,17 @@ mod tests {
         assert_eq!(parsed.model_type, "Wip");
         assert_eq!(parsed.mod_id, 7766);
         assert_eq!(parsed.file_id, Some(9988));
+    }
+
+    #[test]
+    fn parses_standard_gamebanana_web_urls() {
+        let parsed = parse_unverum_uri("https://gamebanana.com/mods/543210").unwrap();
+        assert_eq!(parsed.model_type, "Mod");
+        assert_eq!(parsed.mod_id, 543210);
+        assert_eq!(parsed.file_id, None);
+
+        let sound = parse_unverum_uri("https://www.gamebanana.com/sounds/77889?foo=1").unwrap();
+        assert_eq!(sound.model_type, "Sound");
+        assert_eq!(sound.mod_id, 77889);
     }
 }

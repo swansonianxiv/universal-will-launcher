@@ -281,6 +281,13 @@ export interface DeepLinkResolved {
   matchedFile: GameBananaFile | null;
 }
 
+export interface ImportedProfileResult {
+  profile: ModProfile;
+  mods: ModItem[];
+  matchedCount: number;
+  missingMods: string[];
+}
+
 export interface ToastMessage {
   id: string;
   title: string;

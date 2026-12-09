@@ -13,8 +13,8 @@ use crate::mods::{
 };
 use crate::steam;
 use crate::storage::{
-    apply_profile_to_mods, ensure_default_profile, save_state_to_disk,
-    sync_active_profile_from_mods, AppState,
+    apply_profile_to_mods, decode_profile_share_code, encode_profile_share_code,
+    ensure_default_profile, save_state_to_disk, sync_active_profile_from_mods, AppState,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -552,6 +552,76 @@ pub fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, 
 }
 
 #[tauri::command]
+pub fn bulk_set_mods_enabled(
+    state: State<'_, AppState>,
+    game_id: String,
+    mod_ids: Vec<String>,
+    enabled: bool,
+) -> Result<Vec<ModItem>, String> {
+    let id_set: std::collections::HashSet<&str> = mod_ids.iter().map(String::as_str).collect();
+    let mut data = state.lock();
+    for m in data
+        .mods
+        .iter_mut()
+        .filter(|m| m.game_id == game_id && id_set.contains(m.id.as_str()))
+    {
+        m.enabled = enabled;
+    }
+    sync_active_profile_from_mods(&mut data, &game_id);
+    save_state_to_disk(&data)?;
+    let mut game_mods: Vec<ModItem> = data
+        .mods
+        .iter()
+        .filter(|m| m.game_id == game_id)
+        .cloned()
+        .collect();
+    game_mods.sort_by_key(|m| m.priority);
+    Ok(game_mods)
+}
+
+#[tauri::command]
+pub async fn bulk_delete_mods(
+    state: State<'_, AppState>,
+    game_id: String,
+    mod_ids: Vec<String>,
+) -> Result<Vec<ModItem>, String> {
+    let id_set: std::collections::HashSet<String> = mod_ids.into_iter().collect();
+    let (paths_to_remove, remaining_mods) = {
+        let mut data = state.lock();
+        let mut paths = Vec::new();
+        data.mods.retain(|m| {
+            if m.game_id == game_id && id_set.contains(&m.id) {
+                paths.push(PathBuf::from(&m.folder_path));
+                false
+            } else {
+                true
+            }
+        });
+        sync_active_profile_from_mods(&mut data, &game_id);
+        save_state_to_disk(&data)?;
+        let mut game_mods: Vec<ModItem> = data
+            .mods
+            .iter()
+            .filter(|m| m.game_id == game_id)
+            .cloned()
+            .collect();
+        game_mods.sort_by_key(|m| m.priority);
+        (paths, game_mods)
+    };
+
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        for p in paths_to_remove {
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+    })
+    .await;
+
+    Ok(remaining_mods)
+}
+
+#[tauri::command]
 pub async fn get_mod_conflicts(
     state: State<'_, AppState>,
     game_id: String,
@@ -788,6 +858,118 @@ pub fn delete_profile(
     apply_profile_to_mods(&mut data, &game_id, &next_active)?;
     save_state_to_disk(&data)?;
     Ok(next_active)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedProfileResult {
+    pub profile: ModProfile,
+    pub mods: Vec<ModItem>,
+    pub matched_count: usize,
+    pub missing_mods: Vec<String>,
+}
+
+#[tauri::command]
+pub fn export_profile_code(
+    state: State<'_, AppState>,
+    game_id: String,
+    profile_id: String,
+) -> Result<String, String> {
+    let data = state.lock();
+    let profile = data
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id && p.game_id == game_id)
+        .ok_or_else(|| "Profile not found".to_string())?;
+    let game_mods: Vec<ModItem> = data
+        .mods
+        .iter()
+        .filter(|m| m.game_id == game_id)
+        .cloned()
+        .collect();
+    encode_profile_share_code(profile, &game_mods)
+}
+
+#[tauri::command]
+pub fn import_profile_code(
+    state: State<'_, AppState>,
+    game_id: String,
+    code: String,
+) -> Result<ImportedProfileResult, String> {
+    let decoded = decode_profile_share_code(&code)?;
+    let mut data = state.lock();
+    let game_mods: Vec<ModItem> = data
+        .mods
+        .iter()
+        .filter(|m| m.game_id == game_id)
+        .cloned()
+        .collect();
+
+    let mut mod_states: Vec<crate::models::ProfileModState> = Vec::new();
+    let mut matched_ids = std::collections::HashSet::new();
+    let mut missing_mods = Vec::new();
+
+    for (idx, shared) in decoded.mods.iter().enumerate() {
+        let matched = shared
+            .gb_id
+            .and_then(|gid| {
+                game_mods
+                    .iter()
+                    .find(|m| m.gamebanana_mod_id == Some(gid) && !matched_ids.contains(&m.id))
+            })
+            .or_else(|| {
+                game_mods.iter().find(|m| {
+                    m.name.eq_ignore_ascii_case(&shared.name) && !matched_ids.contains(&m.id)
+                })
+            });
+
+        if let Some(m) = matched {
+            matched_ids.insert(m.id.clone());
+            mod_states.push(crate::models::ProfileModState {
+                mod_id: m.id.clone(),
+                enabled: true,
+                priority: idx,
+                disabled_paks: shared.disabled_paks.clone(),
+            });
+        } else {
+            missing_mods.push(shared.name.clone());
+        }
+    }
+
+    let matched_count = mod_states.len();
+    let now = Utc::now().to_rfc3339();
+    let profile = ModProfile {
+        id: format!("profile-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+        game_id: game_id.clone(),
+        name: if decoded.name.trim().is_empty() {
+            "Imported Loadout".to_string()
+        } else {
+            decoded.name.trim().to_string()
+        },
+        description: decoded.description,
+        created_at: now.clone(),
+        updated_at: now,
+        mods: mod_states,
+    };
+
+    data.profiles.push(profile.clone());
+    apply_profile_to_mods(&mut data, &game_id, &profile.id)?;
+    save_state_to_disk(&data)?;
+
+    let mut updated_mods: Vec<ModItem> = data
+        .mods
+        .iter()
+        .filter(|m| m.game_id == game_id)
+        .cloned()
+        .collect();
+    updated_mods.sort_by_key(|m| m.priority);
+
+    Ok(ImportedProfileResult {
+        profile,
+        mods: updated_mods,
+        matched_count,
+        missing_mods,
+    })
 }
 
 #[tauri::command]

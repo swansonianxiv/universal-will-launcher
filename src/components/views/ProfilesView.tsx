@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Plus, Check, Trash2, Edit3, Copy, X } from "lucide-react";
+import { Plus, Check, Trash2, Edit3, Copy, X, Share2, Download } from "lucide-react";
 import type { InstalledGame, ModProfile } from "../../types";
 
 interface ProfilesViewProps {
@@ -10,6 +10,8 @@ interface ProfilesViewProps {
   onSwitchProfile: (profileId: string) => Promise<void>;
   onRenameProfile: (profileId: string, name: string, description: string) => Promise<void>;
   onDeleteProfile: (profileId: string) => Promise<void>;
+  onExportProfileCode: (profileId: string) => Promise<void>;
+  onImportProfileCode: (code: string) => Promise<void>;
 }
 
 export const ProfilesView: React.FC<ProfilesViewProps> = ({
@@ -20,8 +22,12 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   onSwitchProfile,
   onRenameProfile,
   onDeleteProfile,
+  onExportProfileCode,
+  onImportProfileCode,
 }) => {
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importCode, setImportCode] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [copyCurrent, setCopyCurrent] = useState(true);
@@ -65,14 +71,79 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => setCreating((v) => !v)}
-          className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" strokeWidth={1.5} />
-          <span>New profile</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => {
+              setImporting((v) => !v);
+              setCreating(false);
+            }}
+            className="h-9 px-3.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <span>Import code</span>
+          </button>
+          <button
+            onClick={() => {
+              setCreating((v) => !v);
+              setImporting(false);
+            }}
+            className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" strokeWidth={1.5} />
+            <span>New profile</span>
+          </button>
+        </div>
       </div>
+
+      {importing && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!importCode.trim()) return;
+            try {
+              await onImportProfileCode(importCode.trim());
+              setImportCode("");
+              setImporting(false);
+            } catch {
+              // toast already shown by parent
+            }
+          }}
+          className="p-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-medium text-[var(--text-primary)]">
+              Import loadout share code
+            </h3>
+            <button
+              type="button"
+              onClick={() => setImporting(false)}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+            >
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
+          <p className="text-xs text-[var(--text-muted)]">
+            Paste a <code className="font-mono">uwl1:...</code> code exported from Universal Will Launcher to match installed mods and apply their load order.
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              autoFocus
+              value={importCode}
+              onChange={(e) => setImportCode(e.target.value)}
+              placeholder="uwl1:eyJuYW1lIjoi..."
+              className="flex-1 h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+            />
+            <button
+              type="submit"
+              disabled={!importCode.trim()}
+              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-xs font-medium text-white cursor-pointer"
+            >
+              Import
+            </button>
+          </div>
+        </form>
+      )}
 
       {creating && (
         <form
@@ -232,6 +303,13 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 )}
 
                 <div className="flex items-center gap-1">
+                  <button
+                    title="Copy uwl1: share code"
+                    onClick={() => onExportProfileCode(profile.id)}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
                   <button
                     title="Duplicate"
                     onClick={() =>

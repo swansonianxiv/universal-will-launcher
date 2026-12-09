@@ -71,26 +71,28 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           )}
         </div>
 
-        <form onSubmit={handleSubmitUri} className="flex gap-2">
-          <input
-            type="text"
-            value={manualUri}
-            onChange={(e) => setManualUri(e.target.value)}
-            placeholder="Paste unverum: link"
-            className="flex-1 h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
-          />
-          <button
-            type="submit"
-            disabled={!manualUri.trim() || resolving}
-            className="h-9 px-3.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-40 transition-colors duration-150 cursor-pointer"
-          >
-            {resolving ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
-            ) : (
-              <ArrowRight className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-            )}
-            <span>Install link</span>
-          </button>
+        <form onSubmit={handleSubmitUri} className="space-y-2">
+          <div className="flex gap-2 items-start">
+            <textarea
+              rows={2}
+              value={manualUri}
+              onChange={(e) => setManualUri(e.target.value)}
+              placeholder={"Paste unverum: 1-click URI or GameBanana mod URLs (one per line for batch install)\ne.g. https://gamebanana.com/mods/543210"}
+              className="flex-1 px-3 py-2 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)] resize-none"
+            />
+            <button
+              type="submit"
+              disabled={!manualUri.trim() || resolving}
+              className="h-9 px-3.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-40 transition-colors duration-150 cursor-pointer shrink-0"
+            >
+              {resolving ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
+              ) : (
+                <ArrowRight className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+              )}
+              <span>Install</span>
+            </button>
+          </div>
         </form>
       </div>
 

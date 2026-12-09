@@ -1,5 +1,6 @@
-use crate::models::{AppStateData, ModProfile, ProfileModState};
+use crate::models::{AppStateData, ModItem, ModProfile, ProfileModState};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -221,6 +222,128 @@ pub fn apply_profile_to_mods(state: &mut AppStateData, game_id: &str, profile_id
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareableModRef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gb_id: Option<u64>,
+    pub priority: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_paks: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareableProfileCode {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub game_id: String,
+    pub mods: Vec<ShareableModRef>,
+}
+
+fn b64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn b64url_decode(input: &str) -> Result<Vec<u8>, String> {
+    let val = |c: u8| -> Result<u32, String> {
+        match c {
+            b'A'..=b'Z' => Ok((c - b'A') as u32),
+            b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+            b'-' | b'+' => Ok(62),
+            b'_' | b'/' => Ok(63),
+            _ => Err("Invalid character in share code".into()),
+        }
+    };
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|&b| !b.is_ascii_whitespace() && b != b'=')
+        .collect();
+    let mut out = Vec::with_capacity((clean.len() * 3) / 4);
+    let mut i = 0;
+    while i < clean.len() {
+        let rem = clean.len() - i;
+        if rem == 1 {
+            return Err("Truncated share code".into());
+        }
+        let v0 = val(clean[i])?;
+        let v1 = val(clean[i + 1])?;
+        out.push(((v0 << 2) | (v1 >> 4)) as u8);
+        if rem > 2 {
+            let v2 = val(clean[i + 2])?;
+            out.push((((v1 & 0x0F) << 4) | (v2 >> 2)) as u8);
+            if rem > 3 {
+                let v3 = val(clean[i + 3])?;
+                out.push((((v2 & 0x03) << 6) | v3) as u8);
+            }
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+/// Encode a profile into a compact Grimoire-style shareable code (`uwl1:<base64url>`).
+pub fn encode_profile_share_code(
+    profile: &ModProfile,
+    game_mods: &[ModItem],
+) -> Result<String, String> {
+    let mut enabled_refs: Vec<ShareableModRef> = profile
+        .mods
+        .iter()
+        .filter(|ms| ms.enabled)
+        .filter_map(|ms| {
+            let m = game_mods.iter().find(|gm| gm.id == ms.mod_id)?;
+            Some(ShareableModRef {
+                name: m.name.clone(),
+                gb_id: m.gamebanana_mod_id,
+                priority: ms.priority,
+                disabled_paks: ms.disabled_paks.clone(),
+            })
+        })
+        .collect();
+    enabled_refs.sort_by_key(|m| m.priority);
+
+    let payload = ShareableProfileCode {
+        name: profile.name.clone(),
+        description: profile.description.clone(),
+        game_id: profile.game_id.clone(),
+        mods: enabled_refs,
+    };
+    let json = serde_json::to_vec(&payload)
+        .map_err(|e| format!("Failed encoding share code: {}", e))?;
+    Ok(format!("uwl1:{}", b64url_encode(&json)))
+}
+
+/// Decode a `uwl1:<base64url>` profile share code.
+pub fn decode_profile_share_code(raw: &str) -> Result<ShareableProfileCode, String> {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix("uwl1:")
+        .ok_or_else(|| "Invalid share code (expected a code starting with `uwl1:`).".to_string())?;
+    let bytes = b64url_decode(body)?;
+    serde_json::from_slice::<ShareableProfileCode>(&bytes)
+        .map_err(|e| format!("Corrupted share code payload: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +363,60 @@ mod tests {
         let loaded = load_state_from_path_or_backup(&primary).expect("should recover from backup");
         assert_eq!(loaded.settings.theme, "carbon-ice");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn roundtrips_uwl1_profile_share_codes() {
+        let profile = ModProfile {
+            id: "profile-1".into(),
+            game_id: "ggst".into(),
+            name: "Tournament Safe".into(),
+            description: "Clean HUD + skins".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            mods: vec![ProfileModState {
+                mod_id: "mod-1".into(),
+                enabled: true,
+                priority: 0,
+                disabled_paks: vec!["alt.pak".into()],
+            }],
+        };
+        let mod_item = ModItem {
+            id: "mod-1".into(),
+            game_id: "ggst".into(),
+            name: "Bridget Retro".into(),
+            folder_name: "BridgetRetro".into(),
+            folder_path: "/tmp/m".into(),
+            enabled: true,
+            priority: 0,
+            author: None,
+            description: None,
+            category: None,
+            root_category: None,
+            sub_category: None,
+            version: None,
+            preview_url: None,
+            homepage_url: None,
+            gamebanana_mod_id: Some(543210),
+            gamebanana_model_type: Some("Mod".into()),
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: None,
+            size_bytes: 123,
+            paks: vec![],
+            has_ue4ss: false,
+            has_logic_mods: false,
+            has_sz_modlib: false,
+            has_asset_replacements: false,
+            file_count: 1,
+        };
+
+        let code = encode_profile_share_code(&profile, &[mod_item]).unwrap();
+        assert!(code.starts_with("uwl1:"));
+        let decoded = decode_profile_share_code(&code).unwrap();
+        assert_eq!(decoded.name, "Tournament Safe");
+        assert_eq!(decoded.game_id, "ggst");
+        assert_eq!(decoded.mods.len(), 1);
+        assert_eq!(decoded.mods[0].gb_id, Some(543210));
+        assert_eq!(decoded.mods[0].disabled_paks, vec!["alt.pak"]);
     }
 }

@@ -9,6 +9,7 @@ import type {
   GameBananaFile,
   GameBananaModSummary,
   GameHealthStatus,
+  ImportedProfileResult,
   InstalledGame,
   LaunchMode,
   ModConflict,
@@ -62,6 +63,10 @@ export const api = {
     subCategory: string | null,
   ) => invoke<ModItem>("update_mod_categories", { modId, rootCategory, subCategory }),
   deleteMod: (modId: string) => invoke<string>("delete_mod", { modId }),
+  bulkSetModsEnabled: (gameId: string, modIds: string[], enabled: boolean) =>
+    invoke<ModItem[]>("bulk_set_mods_enabled", { gameId, modIds, enabled }),
+  bulkDeleteMods: (gameId: string, modIds: string[]) =>
+    invoke<ModItem[]>("bulk_delete_mods", { gameId, modIds }),
 
   getModConflicts: (gameId: string) => invoke<ModConflict[]>("get_mod_conflicts", { gameId }),
   deployGameMods: (gameId: string) => invoke<DeployResult>("deploy_game_mods", { gameId }),
@@ -81,6 +86,10 @@ export const api = {
     invoke<ModProfile>("rename_profile", { profileId, name, description }),
   deleteProfile: (gameId: string, profileId: string) =>
     invoke<string>("delete_profile", { gameId, profileId }),
+  exportProfileCode: (gameId: string, profileId: string) =>
+    invoke<string>("export_profile_code", { gameId, profileId }),
+  importProfileCode: (gameId: string, code: string) =>
+    invoke<ImportedProfileResult>("import_profile_code", { gameId, code }),
 
   updateSettings: (settings: AppSettings) =>
     invoke<AppSettings>("update_settings", { settings }),

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Search,
@@ -40,6 +40,8 @@ interface ModsLibraryViewProps {
     subCategory: string | null,
   ) => Promise<void>;
   onDeleteMod: (modId: string) => Promise<void>;
+  onBulkSetModsEnabled: (modIds: string[], enabled: boolean) => Promise<void>;
+  onBulkDeleteMods: (modIds: string[]) => Promise<void>;
   onImportArchive: () => Promise<void>;
   onImportFolder: () => Promise<void>;
   onOpenPath: (path: string) => void;
@@ -69,6 +71,8 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   onRenameMod,
   onUpdateModCategories,
   onDeleteMod,
+  onBulkSetModsEnabled,
+  onBulkDeleteMods,
   onImportArchive,
   onImportFolder,
   onOpenPath,
@@ -93,6 +97,11 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   const [tagSub, setTagSub] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [showConflictsPanel, setShowConflictsPanel] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [activeGame?.id]);
 
   const conflictingModIds = useMemo(() => {
     const set = new Set<string>();
@@ -130,6 +139,85 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [mods, categoryFilter]);
 
+  const prioritySortedMods = useMemo(
+    () => [...mods].sort((a, b) => a.priority - b.priority),
+    [mods],
+  );
+
+  const { enabledCount, disabledCount, priorityPrefixMap } = useMemo(() => {
+    const map = new Map<string, string>();
+    let enabled = 0;
+    let enabledIdx = 0;
+    for (const m of prioritySortedMods) {
+      if (m.enabled) {
+        enabled++;
+        if (m.paks.some((p) => p.enabled)) {
+          map.set(m.id, formatPriorityPrefix(enabledIdx));
+          enabledIdx++;
+        }
+      }
+    }
+    return {
+      enabledCount: enabled,
+      disabledCount: prioritySortedMods.length - enabled,
+      priorityPrefixMap: map,
+    };
+  }, [prioritySortedMods]);
+
+  const filteredMods = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return prioritySortedMods
+      .filter((m) => {
+        if (statusFilter === "enabled" && !m.enabled) return false;
+        if (statusFilter === "disabled" && m.enabled) return false;
+        if (statusFilter === "conflicts" && !conflictingModIds.has(m.id)) return false;
+
+        if (categoryFilter !== "all") {
+          const root =
+            m.rootCategory ||
+            (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
+          if (root !== categoryFilter) return false;
+        }
+        if (characterFilter !== "all" && m.subCategory !== characterFilter) return false;
+
+        if (q) {
+          return (
+            m.name.toLowerCase().includes(q) ||
+            (m.author && m.author.toLowerCase().includes(q)) ||
+            (m.category && m.category.toLowerCase().includes(q)) ||
+            (m.rootCategory && m.rootCategory.toLowerCase().includes(q)) ||
+            (m.subCategory && m.subCategory.toLowerCase().includes(q))
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        switch (sortBy) {
+          case "name":
+            return a.name.localeCompare(b.name);
+          case "category":
+            return (
+              (a.category || "zzz").localeCompare(b.category || "zzz") ||
+              a.name.localeCompare(b.name)
+            );
+          case "size":
+            return b.sizeBytes - a.sizeBytes;
+          case "recent":
+            return b.installedAt.localeCompare(a.installedAt);
+          default:
+            return a.priority - b.priority;
+        }
+      });
+  }, [
+    prioritySortedMods,
+    statusFilter,
+    conflictingModIds,
+    categoryFilter,
+    characterFilter,
+    search,
+    sortBy,
+  ]);
+
   if (!activeGame) {
     return (
       <div className="h-full flex items-center justify-center p-8 text-sm text-[var(--text-muted)]">
@@ -138,60 +226,21 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
     );
   }
 
-  const prioritySortedMods = [...mods].sort((a, b) => a.priority - b.priority);
+  const moveModToTop = async (modId: string) => {
+    const ids = prioritySortedMods.map((m) => m.id).filter((id) => id !== modId);
+    await onReorderMods([modId, ...ids]);
+  };
 
-  const priorityPrefixMap = new Map<string, string>();
-  let enabledIdx = 0;
-  for (const m of prioritySortedMods) {
-    if (m.enabled && m.paks.some((p) => p.enabled)) {
-      priorityPrefixMap.set(m.id, formatPriorityPrefix(enabledIdx));
-      enabledIdx++;
-    }
-  }
-
-  const filteredMods = prioritySortedMods
-    .filter((m) => {
-      if (statusFilter === "enabled" && !m.enabled) return false;
-      if (statusFilter === "disabled" && m.enabled) return false;
-      if (statusFilter === "conflicts" && !conflictingModIds.has(m.id)) return false;
-
-      if (categoryFilter !== "all") {
-        const root =
-          m.rootCategory ||
-          (m.hasAssetReplacements ? "Media/Audio" : m.hasUe4ss ? "UE4SS" : "Uncategorized");
-        if (root !== categoryFilter) return false;
-      }
-      if (characterFilter !== "all" && m.subCategory !== characterFilter) return false;
-
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        return (
-          m.name.toLowerCase().includes(q) ||
-          (m.author && m.author.toLowerCase().includes(q)) ||
-          (m.category && m.category.toLowerCase().includes(q)) ||
-          (m.rootCategory && m.rootCategory.toLowerCase().includes(q)) ||
-          (m.subCategory && m.subCategory.toLowerCase().includes(q))
-        );
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      switch (sortBy) {
-        case "name":
-          return a.name.localeCompare(b.name);
-        case "category":
-          return (
-            (a.category || "zzz").localeCompare(b.category || "zzz") ||
-            a.name.localeCompare(b.name)
-          );
-        case "size":
-          return b.sizeBytes - a.sizeBytes;
-        case "recent":
-          return b.installedAt.localeCompare(a.installedAt);
-        default:
-          return a.priority - b.priority;
-      }
+  const toggleSelect = (modId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(modId)) next.delete(modId);
+      else next.add(modId);
+      return next;
     });
+  };
+
+  const selectedArray = Array.from(selectedIds).filter((id) => mods.some((m) => m.id === id));
 
   const moveMod = async (modId: string, delta: -1 | 1) => {
     const ids = prioritySortedMods.map((m) => m.id);
@@ -290,8 +339,8 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
             {(
               [
                 ["all", `All (${mods.length})`],
-                ["enabled", `Enabled (${mods.filter((m) => m.enabled).length})`],
-                ["disabled", `Disabled (${mods.filter((m) => !m.enabled).length})`],
+                ["enabled", `Enabled (${enabledCount})`],
+                ["disabled", `Disabled (${disabledCount})`],
                 ["conflicts", `Conflicts (${conflictingModIds.size})`],
               ] as const
             ).map(([key, label]) => (
@@ -378,6 +427,93 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
             ))}
           </div>
         )}
+
+        {/* Batch selection & quick toggle strip */}
+        {filteredMods.length > 0 && (
+          <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-[var(--border-subtle)] text-xs">
+            <div className="flex items-center gap-2 tabular-nums">
+              <button
+                onClick={() => {
+                  const allSelected = filteredMods.every((m) => selectedIds.has(m.id));
+                  if (allSelected) {
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectedIds(new Set(filteredMods.map((m) => m.id)));
+                  }
+                }}
+                className="h-7 px-2.5 rounded-md bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+              >
+                {filteredMods.every((m) => selectedIds.has(m.id))
+                  ? "Unselect visible"
+                  : `Select visible (${filteredMods.length})`}
+              </button>
+              {selectedArray.length > 0 && (
+                <span className="font-mono text-[var(--text-muted)]">
+                  {selectedArray.length} selected
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {selectedArray.length > 0 ? (
+                <>
+                  <button
+                    onClick={async () => {
+                      await onBulkSetModsEnabled(selectedArray, true);
+                      setSelectedIds(new Set());
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] font-medium cursor-pointer"
+                  >
+                    Enable selected
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await onBulkSetModsEnabled(selectedArray, false);
+                      setSelectedIds(new Set());
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Disable selected
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await onBulkDeleteMods(selectedArray);
+                      setSelectedIds(new Set());
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[var(--bg-base)] hover:bg-[var(--danger)]/15 border border-[var(--danger)]/35 text-[var(--danger)] cursor-pointer"
+                  >
+                    Delete selected
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={() =>
+                      onBulkSetModsEnabled(
+                        filteredMods.map((m) => m.id),
+                        true,
+                      )
+                    }
+                    className="h-7 px-2.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
+                  >
+                    Enable visible
+                  </button>
+                  <button
+                    onClick={() =>
+                      onBulkSetModsEnabled(
+                        filteredMods.map((m) => m.id),
+                        false,
+                      )
+                    }
+                    className="h-7 px-2.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
+                  >
+                    Disable visible
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Conflicts Banner */}
@@ -404,16 +540,48 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
               {conflicts.map((c, idx) => (
                 <div
                   key={idx}
-                  className="text-xs text-[var(--text-secondary)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[var(--bg-base)] px-3 py-2 rounded-lg border border-[var(--border-subtle)]"
+                  className="text-xs text-[var(--text-secondary)] flex flex-col lg:flex-row lg:items-center justify-between gap-2 bg-[var(--bg-base)] px-3 py-2 rounded-lg border border-[var(--border-subtle)]"
                 >
-                  <div>
-                    <span className="font-medium text-[var(--text-primary)]">{c.modAName}</span>
-                    <span className="text-[var(--text-muted)] mx-2">vs</span>
-                    <span className="font-medium text-[var(--text-primary)]">{c.modBName}</span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-medium text-[var(--text-primary)]">{c.modAName}</span>
+                      <span className="text-[var(--text-muted)]">vs</span>
+                      <span className="font-medium text-[var(--text-primary)]">{c.modBName}</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                      {c.conflictingFiles.slice(0, 3).join(", ")}
+                      {c.conflictingFiles.length > 3 ? ` +${c.conflictingFiles.length - 3}` : ""}
+                    </div>
                   </div>
-                  <div className="text-xs font-mono text-[var(--text-muted)] truncate">
-                    {c.conflictingFiles.slice(0, 3).join(", ")}
-                    {c.conflictingFiles.length > 3 ? ` +${c.conflictingFiles.length - 3}` : ""}
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    <button
+                      onClick={() => moveModToTop(c.modAId)}
+                      title={`Move "${c.modAName}" to top priority`}
+                      className="h-7 px-2 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] cursor-pointer"
+                    >
+                      Top A
+                    </button>
+                    <button
+                      onClick={() => onToggleMod(c.modAId, false)}
+                      title={`Disable "${c.modAName}"`}
+                      className="h-7 px-2 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      Disable A
+                    </button>
+                    <button
+                      onClick={() => moveModToTop(c.modBId)}
+                      title={`Move "${c.modBName}" to top priority`}
+                      className="h-7 px-2 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)] cursor-pointer"
+                    >
+                      Top B
+                    </button>
+                    <button
+                      onClick={() => onToggleMod(c.modBId, false)}
+                      title={`Disable "${c.modBName}"`}
+                      className="h-7 px-2 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      Disable B
+                    </button>
                   </div>
                 </div>
               ))}
@@ -461,6 +629,15 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                 }`}
               >
                 <div className="p-3 flex items-center gap-3">
+                  {/* Selection Checkbox */}
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${mod.name}`}
+                    checked={selectedIds.has(mod.id)}
+                    onChange={() => toggleSelect(mod.id)}
+                    className="accent-[var(--accent-primary)] shrink-0 cursor-pointer"
+                  />
+
                   {/* Signature Load-Order Slot Keycap */}
                   <div className="flex items-center gap-2 shrink-0">
                     {canReorder && (
@@ -505,6 +682,8 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                     <img
                       src={mod.previewUrl}
                       alt={mod.name}
+                      loading="lazy"
+                      decoding="async"
                       className="w-16 h-10 object-cover rounded-md border border-[var(--border-subtle)] shrink-0 bg-[var(--bg-base)]"
                     />
                   ) : (

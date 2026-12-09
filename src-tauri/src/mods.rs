@@ -132,6 +132,20 @@ pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), St
         return Ok(());
     }
 
+    let fname_lower = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if fname_lower.ends_with(".tar.gz")
+        || fname_lower.ends_with(".tgz")
+        || fname_lower.ends_with(".tar.xz")
+        || fname_lower.ends_with(".tar.zst")
+        || fname_lower.ends_with(".tar.bz2")
+        || fname_lower.ends_with(".tar")
+    {
+        return extract_with_tar(source, dest_dir);
+    }
+
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
@@ -155,7 +169,7 @@ pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), St
             Ok(())
         }
         _ => Err(format!(
-            "Unsupported mod format '.{}'. Supported formats: .zip, .7z, .rar, .pak, or a mod folder.",
+            "Unsupported mod format '.{}'. Supported formats: .zip, .7z, .rar, .tar.*, .pak, or a mod folder.",
             ext
         )),
     }
@@ -192,6 +206,24 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn extract_with_tar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let bin = find_in_path("bsdtar")
+        .or_else(|| find_in_path("tar"))
+        .ok_or_else(|| "Neither `bsdtar` nor `tar` was found on PATH.".to_string())?;
+    let output = clean_external_command(&bin)
+        .arg("-xf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(dest_dir)
+        .output()
+        .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("{} extraction failed: {}", bin.display(), stderr));
+    }
+    Ok(())
+}
+
 fn find_7z_binary() -> Option<PathBuf> {
     for bin in ["7z", "7zz", "7za"] {
         if let Some(path) = find_in_path(bin) {
@@ -202,22 +234,25 @@ fn find_7z_binary() -> Option<PathBuf> {
 }
 
 fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let bin = find_7z_binary().ok_or_else(|| {
-        "7-Zip (7z / 7zz / 7za) was not found on PATH. Install `7zip` or `p7zip` to extract .7z archives.".to_string()
-    })?;
-    let output = clean_external_command(&bin)
-        .arg("x")
-        .arg("-y")
-        .arg(format!("-o{}", dest_dir.to_string_lossy()))
-        .arg(archive_path)
-        .output()
-        .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
+    if let Some(bin) = find_7z_binary() {
+        let output = clean_external_command(&bin)
+            .arg("x")
+            .arg("-y")
+            .arg(format!("-o{}", dest_dir.to_string_lossy()))
+            .arg(archive_path)
+            .output()
+            .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{} extraction failed: {}", bin.display(), stderr));
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("{} extraction failed: {}", bin.display(), stderr));
+        }
+        return Ok(());
     }
-    Ok(())
+    if find_in_path("bsdtar").is_some() {
+        return extract_with_tar(archive_path, dest_dir);
+    }
+    Err("7-Zip (7z / 7zz / 7za) or bsdtar was not found on PATH. Install `7zip` or `libarchive` to extract .7z archives.".to_string())
 }
 
 fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -237,7 +272,10 @@ fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     if find_7z_binary().is_some() {
         return extract_with_7z(archive_path, dest_dir);
     }
-    Err("Neither `unrar` nor `7z` was found on PATH. Install `unrar` to extract .rar archives.".to_string())
+    if find_in_path("bsdtar").is_some() {
+        return extract_with_tar(archive_path, dest_dir);
+    }
+    Err("Neither `unrar`, `7z`, nor `bsdtar` was found on PATH. Install `unrar` to extract .rar archives.".to_string())
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -694,6 +732,95 @@ pub fn clean_deployed_mods(game: &InstalledGame) -> Result<Vec<String>, String> 
     Ok(logs)
 }
 
+const DEPLOY_MANIFEST_FILE: &str = ".uwl_manifest.json";
+
+/// Compute a deterministic fingerprint of the exact active mod loadout so repeated launches
+/// with unchanged mods can skip redundant clean + multi-GB re-copying.
+pub fn compute_deploy_fingerprint(
+    game: &InstalledGame,
+    mods: &[ModItem],
+    mode: &DeployMode,
+) -> String {
+    let mut enabled: Vec<&ModItem> = mods.iter().filter(|m| m.enabled).collect();
+    enabled.sort_by_key(|m| m.priority);
+
+    let mut lines = Vec::with_capacity(enabled.len() + 2);
+    lines.push(format!(
+        "v1|mode={:?}|sig={}|utoc={}|sz={}",
+        mode, game.uses_sig, game.uses_utoc, game.supports_sz_modlib
+    ));
+
+    for m in enabled {
+        let root = Path::new(&m.folder_path);
+        let pak_sig: Vec<String> = m
+            .paks
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                let meta = fs::metadata(root.join(&p.relative_path)).ok();
+                let len = meta.as_ref().map(|md| md.len()).unwrap_or(0);
+                let mtime = meta
+                    .and_then(|md| md.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                format!("{}:{}:{}", p.relative_path, len, mtime)
+            })
+            .collect();
+        lines.push(format!(
+            "{}|{}|{}|ue4ss={}|logic={}|sz={}|assets={}|paks=[{}]",
+            m.id,
+            m.folder_name,
+            m.priority,
+            m.has_ue4ss,
+            m.has_logic_mods,
+            m.has_sz_modlib,
+            m.has_asset_replacements,
+            pak_sig.join(",")
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Returns `true` when `~mods/.uwl_manifest.json` matches the current loadout and expected
+/// deployed files are still present on disk.
+pub fn is_deploy_up_to_date(
+    game: &InstalledGame,
+    mods: &[ModItem],
+    mode: &DeployMode,
+) -> bool {
+    let mods_dir = Path::new(&game.mods_deploy_dir);
+    let manifest_path = mods_dir.join(DEPLOY_MANIFEST_FILE);
+    let Ok(saved) = fs::read_to_string(&manifest_path) else {
+        return false;
+    };
+    if saved != compute_deploy_fingerprint(game, mods, mode) {
+        return false;
+    }
+    // Sanity-check that if any enabled mod has enabled paks, ~mods still contains at least one .pak
+    let expects_paks = mods
+        .iter()
+        .any(|m| m.enabled && m.paks.iter().any(|p| p.enabled));
+    if expects_paks {
+        let has_deployed_pak = WalkDir::new(mods_dir)
+            .max_depth(4)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_type().is_file()
+                    && e.path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("pak"))
+                        .unwrap_or(false)
+            });
+        if !has_deployed_pak {
+            return false;
+        }
+    }
+    true
+}
+
 /// Build/deploy all enabled mods in priority order into the game directory —
 /// faithfully mirroring TekkaGB/Unverum's ModLoader.Build behavior natively on Linux!
 pub fn deploy_mods(
@@ -1014,6 +1141,9 @@ pub fn deploy_mods(
         }
     }
 
+    let fingerprint = compute_deploy_fingerprint(game, mods, mode);
+    let _ = fs::write(mods_deploy_dir.join(DEPLOY_MANIFEST_FILE), fingerprint);
+
     logs.push(format!(
         "Build finished: {} mod(s), {} pak(s), {} sig(s).",
         deployed_mods, deployed_paks, copied_sigs
@@ -1174,9 +1304,14 @@ mod tests {
             last_deployed_at: None,
         };
 
-        let res = deploy_mods(&game, &[item], &DeployMode::Copy).unwrap();
+        let res = deploy_mods(&game, &[item.clone()], &DeployMode::Copy).unwrap();
         assert_eq!(res.deployed_paks, 1);
         assert_eq!(res.copied_sigs, 1);
+        assert!(is_deploy_up_to_date(&game, &[item.clone()], &DeployMode::Copy));
+        assert!(!is_deploy_up_to_date(&game, &[item.clone()], &DeployMode::Hardlink));
+        let mut disabled = item.clone();
+        disabled.enabled = false;
+        assert!(!is_deploy_up_to_date(&game, &[disabled], &DeployMode::Copy));
         let deployed_sig = mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.sig");
         assert_eq!(fs::read(&deployed_sig).unwrap(), b"VALID_GAME_SIG");
         assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.utoc").is_file());

@@ -31,6 +31,21 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
+            // Ensure X11/XWayland window icon is set and KDE Plasma Wayland desktop/icon files exist.
+            if let (Some(window), Some(icon)) =
+                (app.get_webview_window("main"), app.default_window_icon().cloned())
+            {
+                let _ = window.set_icon(icon);
+            }
+            let auto_register = app
+                .state::<AppState>()
+                .lock()
+                .settings
+                .auto_register_protocol;
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = launcher::ensure_desktop_integration(auto_register);
+            });
+
             let args: Vec<String> = std::env::args().collect();
             for arg in args.iter().skip(1) {
                 if arg.starts_with("unverum:") {
@@ -60,6 +75,8 @@ pub fn run() {
             commands::rename_mod,
             commands::update_mod_categories,
             commands::delete_mod,
+            commands::bulk_set_mods_enabled,
+            commands::bulk_delete_mods,
             commands::get_mod_conflicts,
             commands::deploy_game_mods,
             commands::clean_game_mods,
@@ -68,6 +85,8 @@ pub fn run() {
             commands::switch_profile,
             commands::rename_profile,
             commands::delete_profile,
+            commands::export_profile_code,
+            commands::import_profile_code,
             commands::update_settings,
             commands::open_path_in_file_manager,
             commands::gb_fetch_feed,
