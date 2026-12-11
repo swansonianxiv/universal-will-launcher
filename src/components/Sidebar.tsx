@@ -86,7 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
             Universal Will
           </span>
-          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">v0.1.3</span>
+          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">v0.1.4</span>
         </div>
       </div>
 

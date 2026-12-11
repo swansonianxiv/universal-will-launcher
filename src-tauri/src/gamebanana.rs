@@ -44,7 +44,7 @@ pub fn clear_category_cache() {
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent("UniversalWillLauncher/0.1.3 (+https://github.com/swansonianxiv/universal-will-launcher)")
+            .user_agent("UniversalWillLauncher/0.1.4 (+https://github.com/swansonianxiv/universal-will-launcher)")
             .connect_timeout(Duration::from_secs(20))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
