@@ -74,6 +74,117 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+[data-theme="materia"] {
+  color-scheme: dark;
+  --bg-sidebar: #020842;
+  --bg-base: #04071d;
+  --bg-surface: #06166e;
+  --bg-elevated: #0d2696;
+  --bg-hover: #1537b8;
+  --border-subtle: rgba(216, 228, 255, 0.36);
+  --border-strong: rgba(242, 246, 255, 0.78);
+  --text-primary: #f7f9ff;
+  --text-secondary: #c9daff;
+  --text-muted: #93ace8;
+  --accent-primary: #1a66d8;
+  --accent-hover: #2578f0;
+  --accent-text: #74f2ff;
+  --accent-indicator: #50e8c8;
+  --accent-soft: rgba(80, 232, 200, 0.16);
+  --success: #4be884;
+  --warning: #ffd44d;
+  --danger: #ff5c6c;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --materia-window-bg: linear-gradient(158deg, #0d2aa8 0%, #05146d 56%, #02083a 100%);
+  --materia-window-shadow:
+    inset 0 0 0 1px rgba(6, 12, 48, 0.92),
+    0 0 0 1.5px #dce6ff,
+    0 0 0 3px #182761,
+    0 6px 18px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="materia"] body {
+  text-shadow: 1px 1px 0 rgba(0, 0, 18, 0.82);
+}
+
+[data-theme="materia"] aside {
+  background: linear-gradient(180deg, #0b2394 0%, #04105e 62%, #020735 100%);
+  border-right: 2px solid #dce6ff;
+  box-shadow: 2px 0 0 #182761, 4px 0 16px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="materia"] header {
+  background: linear-gradient(90deg, #0a2086 0%, #051264 60%, #02093e 100%);
+  border-bottom: 2px solid #dce6ff;
+  box-shadow: 0 2px 0 #182761;
+}
+
+/* Turn brand badge into a Materia orb */
+[data-theme="materia"] aside > div:first-child > div:first-child {
+  border-radius: 9999px;
+  background: radial-gradient(circle at 32% 28%, #9fffe4 0%, #24d996 40%, #0b6e4e 80%, #043224 100%);
+  box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.45), 0 0 8px rgba(80, 232, 200, 0.6);
+}
+
+/* Classic FF7 beveled royal-blue windows on top-level panels, modals, popovers, and toasts */
+[data-theme="materia"] main section,
+[data-theme="materia"] [role="dialog"] > div,
+[data-theme="materia"] [role="listbox"],
+[data-theme="materia"] header div.absolute.z-50,
+[data-theme="materia"] div.fixed.bottom-4.right-4 > div {
+  background: var(--materia-window-bg);
+  border-color: transparent;
+  border-radius: 6px;
+  box-shadow: var(--materia-window-shadow);
+}
+
+/* Pointing white glove cursor on active/hovered sidebar nav & dropdown items */
+@keyframes materia-glove-bob {
+  0%, 100% {
+    transform: translate(0, -50%);
+  }
+  50% {
+    transform: translate(2px, -50%);
+  }
+}
+
+[data-theme="materia"] aside nav button,
+[data-theme="materia"] header div.absolute.z-50 button {
+  position: relative;
+}
+
+[data-theme="materia"] aside nav button:hover::before,
+[data-theme="materia"] aside nav button:focus-visible::before,
+[data-theme="materia"] aside nav button:has(> span[aria-hidden="true"])::before,
+[data-theme="materia"] header div.absolute.z-50 button:hover::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 50%;
+  width: 18px;
+  height: 12px;
+  pointer-events: none;
+  z-index: 20;
+  transform: translateY(-50%);
+  background-repeat: no-repeat;
+  background-size: contain;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 12' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h3v6H1z' fill='%23b8c8ee' stroke='%23050a24' stroke-width='1'/%3E%3Cpath d='M4 2h6v1h7v2h-6v1h3v2h-3v1H9v1H4z' fill='%23ffffff' stroke='%23050a24' stroke-width='1'/%3E%3C/svg%3E");
+  filter: drop-shadow(1px 1px 0 rgba(0, 0, 18, 0.9));
+  animation: materia-glove-bob 700ms ease-in-out infinite;
+}
+
+/* Hide the flat left accent bar when the Materia glove is showing */
+[data-theme="materia"] aside nav button > span[aria-hidden="true"] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-theme="materia"] aside nav button::before,
+  [data-theme="materia"] header div.absolute.z-50 button::before {
+    animation: none;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
