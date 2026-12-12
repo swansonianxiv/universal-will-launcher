@@ -386,12 +386,14 @@ pub fn find_definition_by_gamebanana_id(gb_id: u64) -> Option<GameDefinition> {
         .find(|g| g.gamebanana_id == Some(gb_id))
 }
 
+pub type ResolvedUeStructure = (PathBuf, PathBuf, Option<PathBuf>, Option<PathBuf>, bool, bool);
+
 /// Given a game root directory and an optional GameDefinition, locates the Unreal Engine
 /// `Content/Paks` directory, `Content` directory, `Binaries/Win64` directory, and executable.
 pub fn resolve_ue_structure(
     install_dir: &Path,
     def: Option<&GameDefinition>,
-) -> Option<(PathBuf, PathBuf, Option<PathBuf>, Option<PathBuf>, bool, bool)> {
+) -> Option<ResolvedUeStructure> {
     let mut candidate_projects: Vec<PathBuf> = Vec::new();
     if let Some(d) = def {
         if !d.project_folder.is_empty() {

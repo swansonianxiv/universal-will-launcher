@@ -113,6 +113,7 @@ const ToastHost = forwardRef<ToastHostHandle>(function ToastHost(_props, ref) {
 
 export function App() {
   const [booting, setBooting] = useState(true);
+  const [appVersion, setAppVersion] = useState("0.1.4");
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [catalog, setCatalog] = useState<GameDefinition[]>([]);
   const [games, setGames] = useState<InstalledGame[]>([]);
@@ -195,9 +196,38 @@ export function App() {
     [refreshHealth, refreshConflicts],
   );
 
+  const activeProfilesRef = useRef<Record<string, string>>(settings.activeProfiles);
+  activeProfilesRef.current = settings.activeProfiles;
+
+  // Keep both allMods and the active profile's mod snapshot in sync after any mod change.
+  const applyModsUpdate = useCallback(
+    (gameId: string, updater: (prev: ModItem[]) => ModItem[]) => {
+      setAllMods((prevMods) => {
+        const nextMods = updater(prevMods);
+        const gameMods = nextMods.filter((m) => m.gameId === gameId);
+        setAllProfiles((prevProfiles) => {
+          const targetId =
+            activeProfilesRef.current[gameId] ||
+            prevProfiles.find((p) => p.gameId === gameId)?.id;
+          if (!targetId) return prevProfiles;
+          const snapshot = gameMods.map((m) => ({
+            modId: m.id,
+            enabled: m.enabled,
+            priority: m.priority,
+            disabledPaks: m.paks.filter((pk) => !pk.enabled).map((pk) => pk.relativePath),
+          }));
+          return prevProfiles.map((p) => (p.id === targetId ? { ...p, mods: snapshot } : p));
+        });
+        return nextMods;
+      });
+    },
+    [],
+  );
+
   const bootstrap = useCallback(async () => {
     try {
       const data = await api.getBootstrapState();
+      setAppVersion(data.appVersion);
       setCatalog(data.catalog);
       setGames(data.games);
       setAllMods(data.mods);
@@ -206,6 +236,9 @@ export function App() {
       setProtocolStatus(data.protocolStatus);
       setDetectedSteamRoots(data.detectedSteamRoots);
       applyTheme(data.settings.theme);
+      for (const uri of data.pendingDeepLinks) {
+        void handleIncomingUriRef.current(uri);
+      }
     } catch (e) {
       pushToast("Failed to load Universal Will Launcher state", "error", String(e));
     } finally {
@@ -303,7 +336,7 @@ export function App() {
           for (const p of paths) {
             try {
               const item = await api.importLocalMod({ gameId: currentGame.id, sourcePath: p });
-              setAllMods((prev) => [...prev, item]);
+              applyModsUpdate(currentGame.id, (prev) => [...prev, item]);
               pushToastRef.current(
                 `Imported ${item.name}`,
                 "success",
@@ -352,6 +385,7 @@ export function App() {
       if (hasNewGame) {
         const data = await api.getBootstrapState();
         setAllProfiles(data.profiles);
+        setSettings(data.settings);
         setDetectedSteamRoots(data.detectedSteamRoots);
       }
       pushToast(`Scan complete · ${updated.length} games found`, "success");
@@ -428,13 +462,18 @@ export function App() {
     const selected = await open({
       multiple: true,
       title: `Import archive or pak for ${activeGame.shortName}`,
-      filters: [{ name: "Mod archives and paks", extensions: ["zip", "7z", "rar", "pak"] }],
+      filters: [
+        {
+          name: "Mod archives and paks",
+          extensions: ["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "zst", "bz2", "pak"],
+        },
+      ],
     });
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
     for (const p of paths) {
       try {
         const item = await api.importLocalMod({ gameId: activeGame.id, sourcePath: p });
-        setAllMods((prev) => [...prev, item]);
+        applyModsUpdate(activeGame.id, (prev) => [...prev, item]);
         pushToast(`Imported ${item.name}`, "success", `${item.paks.length} pak found`);
       } catch (e) {
         pushToast("Import failed", "error", String(e));
@@ -452,7 +491,7 @@ export function App() {
     if (typeof dir === "string") {
       try {
         const item = await api.importLocalMod({ gameId: activeGame.id, sourcePath: dir });
-        setAllMods((prev) => [...prev, item]);
+        applyModsUpdate(activeGame.id, (prev) => [...prev, item]);
         pushToast(`Imported ${item.name}`, "success");
       } catch (e) {
         pushToast("Folder import failed", "error", String(e));
@@ -463,7 +502,7 @@ export function App() {
   const handleToggleMod = async (modId: string, enabled: boolean) => {
     try {
       const updated = await api.toggleMod(modId, enabled);
-      setAllMods((prev) => prev.map((m) => (m.id === modId ? updated : m)));
+      applyModsUpdate(updated.gameId, (prev) => prev.map((m) => (m.id === modId ? updated : m)));
     } catch (e) {
       pushToast("Failed toggling mod", "error", String(e));
     }
@@ -472,7 +511,7 @@ export function App() {
   const handleToggleModPak = async (modId: string, relativePath: string, enabled: boolean) => {
     try {
       const updated = await api.toggleModPak(modId, relativePath, enabled);
-      setAllMods((prev) => prev.map((m) => (m.id === modId ? updated : m)));
+      applyModsUpdate(updated.gameId, (prev) => prev.map((m) => (m.id === modId ? updated : m)));
     } catch (e) {
       pushToast("Failed updating pak selection", "error", String(e));
     }
@@ -482,7 +521,7 @@ export function App() {
     if (!activeGame) return;
     try {
       const updatedGameMods = await api.reorderMods(activeGame.id, orderedIds);
-      setAllMods((prev) => [
+      applyModsUpdate(activeGame.id, (prev) => [
         ...prev.filter((m) => m.gameId !== activeGame.id),
         ...updatedGameMods,
       ]);
@@ -515,9 +554,13 @@ export function App() {
   };
 
   const handleDeleteMod = async (modId: string) => {
+    if (!activeGame) return;
     try {
-      await api.deleteMod(modId);
-      setAllMods((prev) => prev.filter((m) => m.id !== modId));
+      const remainingGameMods = await api.deleteMod(modId);
+      applyModsUpdate(activeGame.id, (prev) => [
+        ...prev.filter((m) => m.gameId !== activeGame.id),
+        ...remainingGameMods,
+      ]);
       pushToast("Deleted mod", "info");
     } catch (e) {
       pushToast("Failed deleting mod", "error", String(e));
@@ -528,7 +571,7 @@ export function App() {
     if (!activeGame || modIds.length === 0) return;
     try {
       const updatedGameMods = await api.bulkSetModsEnabled(activeGame.id, modIds, enabled);
-      setAllMods((prev) => [
+      applyModsUpdate(activeGame.id, (prev) => [
         ...prev.filter((m) => m.gameId !== activeGame.id),
         ...updatedGameMods,
       ]);
@@ -545,7 +588,7 @@ export function App() {
     if (!activeGame || modIds.length === 0) return;
     try {
       const remainingGameMods = await api.bulkDeleteMods(activeGame.id, modIds);
-      setAllMods((prev) => [
+      applyModsUpdate(activeGame.id, (prev) => [
         ...prev.filter((m) => m.gameId !== activeGame.id),
         ...remainingGameMods,
       ]);
@@ -593,26 +636,27 @@ export function App() {
     name: string,
     description: string,
     copyFromCurrent: boolean,
+    sourceProfileId?: string | null,
   ) => {
     if (!activeGame) return;
     try {
-      const created = await api.createProfile({
+      const res = await api.createProfile({
         gameId: activeGame.id,
         name,
         description,
         copyFromCurrent,
+        sourceProfileId: sourceProfileId ?? null,
       });
-      setAllProfiles((prev) => [...prev, created]);
+      setAllProfiles((prev) => [...prev, res.profile]);
+      setAllMods((prev) => [
+        ...prev.filter((m) => m.gameId !== activeGame.id),
+        ...res.mods,
+      ]);
       setSettings((s) => ({
         ...s,
-        activeProfiles: { ...s.activeProfiles, [activeGame.id]: created.id },
+        activeProfiles: { ...s.activeProfiles, [activeGame.id]: res.profile.id },
       }));
-      if (!copyFromCurrent) {
-        setAllMods((prev) =>
-          prev.map((m) => (m.gameId === activeGame.id ? { ...m, enabled: false } : m)),
-        );
-      }
-      pushToast(`Profile ${created.name} created`, "success");
+      pushToast(`Profile ${res.profile.name} created`, "success");
     } catch (e) {
       pushToast("Failed creating profile", "error", String(e));
     }
@@ -731,7 +775,7 @@ export function App() {
           modSummary: resolved.modSummary,
           file: resolved.matchedFile,
         });
-        setAllMods((prev) => [...prev, installed]);
+        applyModsUpdate(targetGameId, (prev) => [...prev, installed]);
         installedCount++;
       } catch {
         failedCount++;
@@ -758,7 +802,7 @@ export function App() {
         modSummary: mod,
         file,
       });
-      setAllMods((prev) => [...prev, installed]);
+      applyModsUpdate(targetGameId, (prev) => [...prev, installed]);
       pushToast(`Installed ${installed.name}`, "success", `${installed.paks.length} pak ready`);
     } catch (e) {
       pushToast("Download failed", "error", String(e));
@@ -816,12 +860,13 @@ export function App() {
             Drop archive or folder to import
           </div>
           <div className="text-xs text-[var(--text-muted)]">
-            .zip, .7z, .rar, .pak, or unpacked mod folders
+            .zip, .7z, .rar, .tar.*, .pak, or unpacked mod folders
           </div>
         </div>
       )}
 
       <Sidebar
+        appVersion={appVersion}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         activeGame={activeGame}
@@ -899,6 +944,7 @@ export function App() {
 
           {activeTab === "browse" && (
             <BrowseModsView
+              key={activeGame?.id ?? "none"}
               activeGame={activeGame}
               settings={settings}
               onInstallFile={(mod, file) => handleInstallGameBananaFile(mod, file)}

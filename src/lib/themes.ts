@@ -110,6 +110,10 @@ function syncMateriaAudio(active: boolean) {
     document.removeEventListener("click", onMateriaClick);
     lastHoveredControl = null;
     materiaAudioBound = false;
+    if (materiaAudioCtx) {
+      materiaAudioCtx.close().catch(() => {});
+      materiaAudioCtx = null;
+    }
   }
 }
 

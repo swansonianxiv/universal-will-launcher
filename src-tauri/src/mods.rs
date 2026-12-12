@@ -319,6 +319,8 @@ fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
 }
 
 fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let mut last_err: Option<String> = None;
+
     if let Some(unrar_bin) = find_in_path("unrar") {
         let res = extract_safely_via_staging(dest_dir, |stage| {
             // `unrar x` requires a trailing slash on the destination directory path.
@@ -334,20 +336,36 @@ fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
             if output.status.success() {
                 Ok(())
             } else {
-                Err(String::from_utf8_lossy(&output.stderr).to_string())
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                Err(format!("unrar extraction failed: {}", detail))
             }
         });
-        if res.is_ok() {
-            return Ok(());
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) if e.starts_with("Archive rejected:") => return Err(e),
+            Err(e) => last_err = Some(e),
         }
     }
     if find_7z_binary().is_some() {
-        return extract_with_7z(archive_path, dest_dir);
+        match extract_with_7z(archive_path, dest_dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.starts_with("Archive rejected:") => return Err(e),
+            Err(e) => last_err = Some(e),
+        }
     }
     if find_in_path("bsdtar").is_some() {
-        return extract_with_tar(archive_path, dest_dir);
+        match extract_with_tar(archive_path, dest_dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.starts_with("Archive rejected:") => return Err(e),
+            Err(e) => last_err = Some(e),
+        }
     }
-    Err("Neither `unrar`, `7z`, nor `bsdtar` was found on PATH. Install `unrar` to extract .rar archives.".to_string())
+    Err(last_err.unwrap_or_else(|| {
+        "Neither `unrar`, `7z`, nor `bsdtar` was found on PATH. Install `unrar` to extract .rar archives."
+            .to_string()
+    }))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -786,6 +804,45 @@ const UE4SS_BUILTIN_DIRS: &[&str] = &[
     "keybinds",
 ];
 
+/// Resolve the game's UE4SS Mods directory, supporting both UE4SS v3 (`Binaries/Win64/ue4ss/Mods`)
+/// and legacy UE4SS v2 (`Binaries/Win64/Mods`).
+pub fn resolve_ue4ss_mods_dir(binaries_dir: &Path) -> PathBuf {
+    let v3_root = binaries_dir.join("ue4ss");
+    if v3_root.is_dir() {
+        v3_root.join("Mods")
+    } else {
+        binaries_dir.join("Mods")
+    }
+}
+
+/// If a mod's `ue4ss/` folder wraps its Lua mods inside an inner `Mods/` folder (standard UE4SS v3
+/// packaging: `ue4ss/Mods/<ModName>/Scripts/main.lua`), unwrap that inner `Mods/` directory.
+fn resolve_mod_ue4ss_source_root(ue4ss_dir: &Path) -> PathBuf {
+    if let Ok(entries) = fs::read_dir(ue4ss_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && entry.file_name().to_string_lossy().eq_ignore_ascii_case("mods") {
+                return p;
+            }
+        }
+    }
+    ue4ss_dir.to_path_buf()
+}
+
+fn is_inside_logic_mods(rel_path: &Path) -> bool {
+    rel_path
+        .parent()
+        .map(|parent| {
+            parent.components().any(|c| {
+                c.as_os_str()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .ends_with("logicmods")
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn update_ue4ss_mods_txt(ue4ss_mods_dir: &Path, add_dirs: &[String], remove_dirs: &[String]) {
     let mods_txt = ue4ss_mods_dir.join("mods.txt");
     let Ok(content) = fs::read_to_string(&mods_txt) else {
@@ -849,7 +906,7 @@ pub fn clean_deployed_mods(game: &InstalledGame) -> Result<Vec<String>, String> 
     // Clean previously deployed UE4SS script mod subfolders and their mods.txt entries
     if !prev_ue4ss_dirs.is_empty() {
         if let Some(ref bin) = game.binaries_dir {
-            let ue4ss_mods_dir = PathBuf::from(bin).join("Mods");
+            let ue4ss_mods_dir = resolve_ue4ss_mods_dir(Path::new(bin));
             if ue4ss_mods_dir.is_dir() {
                 for name in &prev_ue4ss_dirs {
                     if UE4SS_BUILTIN_DIRS.contains(&name.to_lowercase().as_str()) {
@@ -947,12 +1004,11 @@ pub fn is_deploy_up_to_date(
     mods: &[ModItem],
     mode: &DeployMode,
 ) -> bool {
-    // Non-pak mods (UE4SS scripts, SZModLib plugins, loose Movies/Sound) always rebuild cleanly
-    // so edits to loose files inside mod folders are never skipped.
-    if mods
-        .iter()
-        .any(|m| m.enabled && (m.has_ue4ss || m.has_sz_modlib || m.has_asset_replacements))
-    {
+    // Non-pak mods (UE4SS scripts, LogicMods, SZModLib plugins, loose Movies/Sound) always rebuild
+    // cleanly so edits or deletions outside `~mods` are never skipped.
+    if mods.iter().any(|m| {
+        m.enabled && (m.has_ue4ss || m.has_logic_mods || m.has_sz_modlib || m.has_asset_replacements)
+    }) {
         return false;
     }
 
@@ -1008,7 +1064,7 @@ pub fn deploy_mods(
     let ue4ss_mods_dir = game
         .binaries_dir
         .as_ref()
-        .map(|b| PathBuf::from(b).join("Mods"));
+        .map(|b| resolve_ue4ss_mods_dir(Path::new(b)));
 
     let default_sig = find_default_sig(paks_dir);
     if game.uses_sig && default_sig.is_none() {
@@ -1092,12 +1148,14 @@ pub fn deploy_mods(
             if !src_pak.is_file() {
                 continue;
             }
-            // Skip paks inside SZModLib plugin directories
-            if sz_plugin_dirs.iter().any(|d| src_pak.starts_with(d)) {
+            let rel_path = Path::new(&pak_entry.relative_path);
+            // Skip paks inside SZModLib plugin directories or UE4SS LogicMods directories
+            // (LogicMods must only be deployed to Paks/LogicMods/, not auto-mounted in ~mods).
+            if sz_plugin_dirs.iter().any(|d| src_pak.starts_with(d))
+                || is_inside_logic_mods(rel_path)
+            {
                 continue;
             }
-
-            let rel_path = Path::new(&pak_entry.relative_path);
             let stem = rel_path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1162,7 +1220,8 @@ pub fn deploy_mods(
                 let dname = entry.file_name().to_string_lossy().to_lowercase();
                 if dname.ends_with("ue4ss") {
                     if let Some(ref target_ue4ss) = ue4ss_mods_dir {
-                        if let Ok(top_entries) = fs::read_dir(entry.path()) {
+                        let src_root = resolve_mod_ue4ss_source_root(entry.path());
+                        if let Ok(top_entries) = fs::read_dir(&src_root) {
                             for top in top_entries.flatten() {
                                 if top.path().is_dir() {
                                     let sub_name = top.file_name().to_string_lossy().to_string();
@@ -1174,14 +1233,14 @@ pub fn deploy_mods(
                                 }
                             }
                         }
-                        for f in WalkDir::new(entry.path()).into_iter().filter_map(|e| e.ok()) {
+                        for f in WalkDir::new(&src_root).into_iter().filter_map(|e| e.ok()) {
                             if !f.file_type().is_file() {
                                 continue;
                             }
                             if f.file_name().to_string_lossy().eq_ignore_ascii_case("mods.txt") {
                                 continue;
                             }
-                            if let Ok(rel) = f.path().strip_prefix(entry.path()) {
+                            if let Ok(rel) = f.path().strip_prefix(&src_root) {
                                 place_file(f.path(), &target_ue4ss.join(rel), &DeployMode::Copy)?;
                             }
                         }
@@ -1315,7 +1374,9 @@ pub fn deploy_mods(
             let bpath = Path::new(bin);
             let ue4ss_present = bpath.join("dwmapi.dll").is_file()
                 || bpath.join("ue4ss.dll").is_file()
-                || bpath.join("UE4SS-settings.ini").is_file();
+                || bpath.join("UE4SS-settings.ini").is_file()
+                || bpath.join("ue4ss").join("UE4SS.dll").is_file()
+                || bpath.join("ue4ss").join("UE4SS-settings.ini").is_file();
             if !ue4ss_present {
                 warnings.push(
                     "UE4SS / LogicMods detected, but UE4SS is not yet installed in Binaries/Win64. Remember to add WINEDLLOVERRIDES=\"dwmapi=n,b\" %command% in Steam Launch Options once UE4SS is installed.".into(),
@@ -1505,11 +1566,11 @@ mod tests {
             last_deployed_at: None,
         };
 
-        let res = deploy_mods(&game, &[item.clone()], &DeployMode::Copy).unwrap();
+        let res = deploy_mods(&game, std::slice::from_ref(&item), &DeployMode::Copy).unwrap();
         assert_eq!(res.deployed_paks, 1);
         assert_eq!(res.copied_sigs, 1);
-        assert!(is_deploy_up_to_date(&game, &[item.clone()], &DeployMode::Copy));
-        assert!(!is_deploy_up_to_date(&game, &[item.clone()], &DeployMode::Hardlink));
+        assert!(is_deploy_up_to_date(&game, std::slice::from_ref(&item), &DeployMode::Copy));
+        assert!(!is_deploy_up_to_date(&game, std::slice::from_ref(&item), &DeployMode::Hardlink));
         let mut disabled = item.clone();
         disabled.enabled = false;
         assert!(!is_deploy_up_to_date(&game, &[disabled], &DeployMode::Copy));
@@ -1594,6 +1655,178 @@ mod tests {
         let txt_after_clean = fs::read_to_string(ue4ss_mods.join("mods.txt")).unwrap();
         assert!(!txt_after_clean.contains("FrameDataMod"));
         assert!(txt_after_clean.contains("ConsoleEnablerMod : 1"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploys_ue4ss_v3_and_keeps_logicmods_out_of_tilde_mods() {
+        let tmp = std::env::temp_dir().join(format!("unverum-ue4ssv3-test-{}", uuid::Uuid::new_v4()));
+        let game_dir = tmp.join("Game");
+        let paks_dir = game_dir.join("RED/Content/Paks");
+        let bin_dir = game_dir.join("RED/Binaries/Win64");
+        let ue4ss_v3_mods = bin_dir.join("ue4ss/Mods");
+        fs::create_dir_all(&paks_dir).unwrap();
+        fs::create_dir_all(&ue4ss_v3_mods).unwrap();
+        fs::write(ue4ss_v3_mods.join("mods.txt"), "ConsoleEnablerMod : 1\nKeybinds : 1\n").unwrap();
+
+        let mod_dir = tmp.join("mods/ComboMod");
+        fs::create_dir_all(mod_dir.join("ue4ss/Mods/HitboxMod/Scripts")).unwrap();
+        fs::write(mod_dir.join("ue4ss/Mods/HitboxMod/Scripts/main.lua"), b"-- v3").unwrap();
+        fs::create_dir_all(mod_dir.join("LogicMods")).unwrap();
+        fs::write(mod_dir.join("LogicMods/HitboxBP.pak"), b"LOGIC").unwrap();
+        fs::write(mod_dir.join("Skin.pak"), b"SKIN").unwrap();
+
+        let item = inspect_mod_folder("ggst", "ComboMod", &mod_dir, 0, None, None);
+        assert!(item.has_ue4ss);
+        assert!(item.has_logic_mods);
+
+        let game = InstalledGame {
+            id: "ggst".into(),
+            definition_id: Some("ggst".into()),
+            name: "Guilty Gear -Strive-".into(),
+            short_name: "GG Strive".into(),
+            engine: "UE4".into(),
+            install_dir: game_dir.to_string_lossy().into(),
+            paks_dir: paks_dir.to_string_lossy().into(),
+            mods_deploy_dir: paks_dir.join("~mods").to_string_lossy().into(),
+            content_dir: game_dir.join("RED/Content").to_string_lossy().into(),
+            binaries_dir: Some(bin_dir.to_string_lossy().into()),
+            executable_path: None,
+            steam_app_id: Some("1384160".into()),
+            gamebanana_id: Some(11534),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: false,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+        };
+
+        let res = deploy_mods(&game, std::slice::from_ref(&item), &DeployMode::Copy).unwrap();
+        assert_eq!(res.deployed_paks, 1);
+        assert!(paks_dir.join("~mods/a/ComboMod/Skin_9_P.pak").is_file());
+        assert!(!paks_dir.join("~mods/a/ComboMod/LogicMods/HitboxBP_9_P.pak").exists());
+        assert!(paks_dir.join("LogicMods/HitboxBP.pak").is_file());
+        assert!(ue4ss_v3_mods.join("HitboxMod/Scripts/main.lua").is_file());
+        assert!(!ue4ss_v3_mods.join("Mods").exists());
+
+        let txt = fs::read_to_string(ue4ss_v3_mods.join("mods.txt")).unwrap();
+        assert!(txt.contains("HitboxMod : 1"));
+        assert!(!txt.contains("Mods : 1"));
+        assert!(!is_deploy_up_to_date(&game, std::slice::from_ref(&item), &DeployMode::Copy));
+
+        clean_deployed_mods(&game).unwrap();
+        assert!(!ue4ss_v3_mods.join("HitboxMod").exists());
+        assert!(!paks_dir.join("LogicMods").exists());
+        let txt_after = fs::read_to_string(ue4ss_v3_mods.join("mods.txt")).unwrap();
+        assert!(!txt_after.contains("HitboxMod"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploys_sz_modlib_zerospark_and_dbcolorz_incrementally() {
+        let tmp = std::env::temp_dir().join(format!("unverum-sz-test-{}", uuid::Uuid::new_v4()));
+        let game_dir = tmp.join("Game");
+        let paks_dir = game_dir.join("SparkingZERO/Content/Paks");
+        fs::create_dir_all(&paks_dir).unwrap();
+
+        let loader_dir = tmp.join("mods/ZeroSparkLoader");
+        fs::create_dir_all(loader_dir.join("ZeroSpark/Json")).unwrap();
+        fs::write(loader_dir.join("ZeroSpark/ZeroSpark.uplugin"), b"{}").unwrap();
+        fs::write(loader_dir.join("ZeroSpark/Json/JsonFiles.json"), b"{}").unwrap();
+
+        let preset_a = tmp.join("mods/PresetA");
+        fs::create_dir_all(&preset_a).unwrap();
+        fs::write(preset_a.join("GokuZS.json"), r#"{"ZeroSparkVersion":"1.0"}"#).unwrap();
+        fs::write(preset_a.join("GokuColor1.json"), r#"{"presetName":"Blue"}"#).unwrap();
+
+        let preset_b = tmp.join("mods/PresetB");
+        fs::create_dir_all(&preset_b).unwrap();
+        fs::write(preset_b.join("GokuColor1.json"), r#"{"presetName":"Gold"}"#).unwrap();
+
+        let m0 = inspect_mod_folder("dbsz", "ZeroSparkLoader", &loader_dir, 0, None, None);
+        let m1 = inspect_mod_folder("dbsz", "PresetA", &preset_a, 1, None, None);
+        let m2 = inspect_mod_folder("dbsz", "PresetB", &preset_b, 2, None, None);
+
+        let game = InstalledGame {
+            id: "dbsz".into(),
+            definition_id: Some("dbsz".into()),
+            name: "Sparking! ZERO".into(),
+            short_name: "SZ".into(),
+            engine: "UE5".into(),
+            install_dir: game_dir.to_string_lossy().into(),
+            paks_dir: paks_dir.to_string_lossy().into(),
+            mods_deploy_dir: paks_dir.join("~mods").to_string_lossy().into(),
+            content_dir: game_dir.join("SparkingZERO/Content").to_string_lossy().into(),
+            binaries_dir: None,
+            executable_path: None,
+            steam_app_id: Some("1790600".into()),
+            gamebanana_id: Some(21179),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec!["-fileopenlog".into()],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: false,
+            uses_utoc: true,
+            supports_sz_modlib: true,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+        };
+
+        deploy_mods(&game, &[m0, m1, m2], &DeployMode::Copy).unwrap();
+        let sz_mods = game_dir.join("SparkingZERO/Mods");
+        assert!(sz_mods.join("ZeroSpark/Json/GokuZS.json").is_file());
+        let json_files = fs::read_to_string(sz_mods.join("ZeroSpark/Json/JsonFiles.json")).unwrap();
+        assert!(json_files.contains("GokuZS"));
+        assert!(sz_mods.join("DBColorZ/Colors/GokuColor1.json").is_file());
+        assert!(sz_mods.join("DBColorZ/Colors/GokuColor2.json").is_file());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extracts_zip_safely_and_preserves_corrupt_rar_error() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("unverum-arc-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let zip_path = tmp.join("sample.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("MyMod/test.pak", opts).unwrap();
+            zw.write_all(b"PAKDATA").unwrap();
+            zw.start_file("../escape.txt", opts).unwrap();
+            zw.write_all(b"NOPE").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = tmp.join("out");
+        extract_or_import_source(&zip_path, &out_dir).unwrap();
+        assert!(out_dir.join("MyMod/test.pak").is_file());
+        assert!(!tmp.join("escape.txt").exists());
+
+        // Corrupt .rar should report an extractor failure (not "not found") whenever any tool exists
+        if find_in_path("unrar").is_some() || find_7z_binary().is_some() || find_in_path("bsdtar").is_some() {
+            let bad_rar = tmp.join("corrupt.rar");
+            fs::write(&bad_rar, b"not a valid rar file").unwrap();
+            let err = extract_or_import_source(&bad_rar, &tmp.join("rar_out")).unwrap_err();
+            assert!(!err.contains("was found on PATH"), "unexpected error: {}", err);
+        }
         let _ = fs::remove_dir_all(&tmp);
     }
 }

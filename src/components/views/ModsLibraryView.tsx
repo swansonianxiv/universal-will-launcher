@@ -602,7 +602,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
           </div>
           <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
             {mods.length === 0
-              ? "Drop .zip, .7z, .rar, or .pak files onto this window, import an archive, or install from Browse mods."
+              ? "Drop .zip, .7z, .rar, .tar.*, or .pak files onto this window, import an archive, or install from Browse mods."
               : "Clear your search or reset the type and character filters."}
           </p>
         </div>

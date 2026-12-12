@@ -6,7 +6,12 @@ interface ProfilesViewProps {
   activeGame: InstalledGame | null;
   profiles: ModProfile[];
   activeProfileId: string | null;
-  onCreateProfile: (name: string, description: string, copyFromCurrent: boolean) => Promise<void>;
+  onCreateProfile: (
+    name: string,
+    description: string,
+    copyFromCurrent: boolean,
+    sourceProfileId?: string | null,
+  ) => Promise<void>;
   onSwitchProfile: (profileId: string) => Promise<void>;
   onRenameProfile: (profileId: string, name: string, description: string) => Promise<void>;
   onDeleteProfile: (profileId: string) => Promise<void>;
@@ -313,7 +318,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   <button
                     title="Duplicate"
                     onClick={() =>
-                      onCreateProfile(`${profile.name} copy`, profile.description, true)
+                      onCreateProfile(`${profile.name} copy`, profile.description, true, profile.id)
                     }
                     className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
                   >

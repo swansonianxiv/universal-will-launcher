@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 pub struct AppState {
     pub inner: Mutex<AppStateData>,
     pub deploy_lock: tokio::sync::Mutex<()>,
+    pub pending_deep_links: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -16,12 +17,28 @@ impl AppState {
         Self {
             inner: Mutex::new(data),
             deploy_lock: tokio::sync::Mutex::new(()),
+            pending_deep_links: Mutex::new(Vec::new()),
         }
     }
 
     /// Acquire the state lock, recovering gracefully if a prior thread panicked.
     pub fn lock(&self) -> MutexGuard<'_, AppStateData> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn push_pending_deep_link(&self, uri: String) {
+        self.pending_deep_links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(uri);
+    }
+
+    pub fn take_pending_deep_links(&self) -> Vec<String> {
+        let mut queue = self
+            .pending_deep_links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *queue)
     }
 }
 
@@ -177,6 +194,21 @@ pub fn sync_active_profile_from_mods(state: &mut AppStateData, game_id: &str) {
     }
 }
 
+/// Re-number a game's mods sequentially (`0..n`) in their current priority order.
+pub fn normalize_game_mod_priorities(state: &mut AppStateData, game_id: &str) {
+    let mut indices: Vec<usize> = state
+        .mods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.game_id == game_id)
+        .map(|(i, _)| i)
+        .collect();
+    indices.sort_by_key(|&i| state.mods[i].priority);
+    for (pos, idx) in indices.into_iter().enumerate() {
+        state.mods[idx].priority = pos;
+    }
+}
+
 /// Apply a profile's saved mod enabled/priority/pak state to the current mod list.
 pub fn apply_profile_to_mods(state: &mut AppStateData, game_id: &str, profile_id: &str) -> Result<(), String> {
     let profile = state
@@ -202,18 +234,7 @@ pub fn apply_profile_to_mods(state: &mut AppStateData, game_id: &str, profile_id
         }
     }
 
-    // Normalize priorities sequentially
-    let mut indices: Vec<usize> = state
-        .mods
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.game_id == game_id)
-        .map(|(i, _)| i)
-        .collect();
-    indices.sort_by_key(|&i| state.mods[i].priority);
-    for (pos, idx) in indices.into_iter().enumerate() {
-        state.mods[idx].priority = pos;
-    }
+    normalize_game_mod_priorities(state, game_id);
 
     state
         .settings
@@ -418,5 +439,43 @@ mod tests {
         assert_eq!(decoded.mods.len(), 1);
         assert_eq!(decoded.mods[0].gb_id, Some(543210));
         assert_eq!(decoded.mods[0].disabled_paks, vec!["alt.pak"]);
+    }
+
+    #[test]
+    fn normalize_game_mod_priorities_closes_gaps_after_deletion() {
+        let mut state = AppStateData::default();
+        for (id, prio) in [("m1", 1), ("m2", 4), ("m3", 9)] {
+            state.mods.push(ModItem {
+                id: id.into(),
+                game_id: "ggst".into(),
+                name: id.into(),
+                folder_name: id.into(),
+                folder_path: format!("/tmp/{}", id),
+                enabled: true,
+                priority: prio,
+                author: None,
+                description: None,
+                category: None,
+                root_category: None,
+                sub_category: None,
+                version: None,
+                preview_url: None,
+                homepage_url: None,
+                gamebanana_mod_id: None,
+                gamebanana_model_type: None,
+                installed_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: None,
+                size_bytes: 0,
+                paks: vec![],
+                has_ue4ss: false,
+                has_logic_mods: false,
+                has_sz_modlib: false,
+                has_asset_replacements: false,
+                file_count: 0,
+            });
+        }
+        normalize_game_mod_priorities(&mut state, "ggst");
+        let priorities: Vec<usize> = state.mods.iter().map(|m| m.priority).collect();
+        assert_eq!(priorities, vec![0, 1, 2]);
     }
 }

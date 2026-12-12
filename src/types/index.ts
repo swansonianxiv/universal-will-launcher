@@ -1,6 +1,6 @@
 export type DeployMode = "copy" | "hardlink" | "symlink";
 export type LaunchMode = "auto" | "steamApplaunch" | "directProton" | "customCommand";
-export type GameSource = "steam" | "customDirectory" | "emulator";
+export type GameSource = "steam" | "customDirectory";
 
 export type NavTab =
   | "dashboard"
@@ -190,6 +190,7 @@ export interface ProtocolStatus {
 }
 
 export interface BootstrapPayload {
+  appVersion: string;
   catalog: GameDefinition[];
   games: InstalledGame[];
   mods: ModItem[];
@@ -197,6 +198,7 @@ export interface BootstrapPayload {
   settings: AppSettings;
   protocolStatus: ProtocolStatus;
   detectedSteamRoots: string[];
+  pendingDeepLinks: string[];
 }
 
 export interface DownloadTaskEvent {
@@ -278,6 +280,11 @@ export interface DeepLinkResolved {
   modSummary: GameBananaModSummary;
   matchedGameId: string | null;
   matchedFile: GameBananaFile | null;
+}
+
+export interface CreatedProfileResult {
+  profile: ModProfile;
+  mods: ModItem[];
 }
 
 export interface ImportedProfileResult {

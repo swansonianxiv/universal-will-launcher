@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 use walkdir::WalkDir;
 
@@ -277,8 +278,8 @@ pub fn resolve_proton_for_game(app_id: Option<&str>) -> Option<DetectedProton> {
     if let Some(ref mapped) = mapped_tool_name {
         let ml = mapped.to_lowercase();
         if let Some((name, bin, root)) = proton_candidates.iter().find(|(n, _, _)| {
-            let nl = n.to_lowercase().replace(' ', "_").replace('-', "_");
-            let ml_norm = ml.replace(' ', "_").replace('-', "_");
+            let nl = n.to_lowercase().replace([' ', '-'], "_");
+            let ml_norm = ml.replace([' ', '-'], "_");
             nl == ml_norm || nl.contains(&ml_norm) || ml_norm.contains(&nl)
         }) {
             return Some(DetectedProton {
@@ -319,15 +320,21 @@ pub fn resolve_proton_for_game(app_id: Option<&str>) -> Option<DetectedProton> {
 }
 
 fn parse_compat_tool_mapping(vdf: &str, app_id: &str) -> Option<String> {
-    let pattern = format!(
-        r#""{}"\s*\{{\s*[^}}]*?"name"\s+"([^"]+)""#,
-        regex::escape(app_id)
-    );
-    let re = Regex::new(&pattern).ok()?;
-    re.captures(vdf)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
-        .filter(|s| !s.is_empty())
+    let mut range = (0, vdf.len());
+    if let Some(root) = find_vdf_block_range(vdf, "InstallConfigStore", range.0, range.1) {
+        range = root;
+    }
+    for key in ["Software", "Valve", "Steam", "CompatToolMapping"] {
+        range = find_vdf_block_range(vdf, key, range.0, range.1)?;
+    }
+    let (bs, be) = find_vdf_block_range(vdf, app_id, range.0, range.1)?;
+    let (vs, ve) = find_vdf_direct_value_range(vdf, bs, be, "name")?;
+    let name = unescape_vdf_string(&vdf[vs..ve]);
+    if name.trim().is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn find_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
@@ -479,11 +486,7 @@ fn find_steam_app_block_in_localconfig(vdf: &str, app_id: &str) -> Option<(usize
         range = root;
     }
     for key in ["Software", "Valve", "Steam", "apps"] {
-        if let Some(next) = find_vdf_block_range(vdf, key, range.0, range.1) {
-            range = next;
-        } else {
-            return None;
-        }
+        range = find_vdf_block_range(vdf, key, range.0, range.1)?;
     }
     find_vdf_block_range(vdf, app_id, range.0, range.1)
 }
@@ -550,8 +553,153 @@ fn find_vdf_direct_value_range(vdf: &str, body_start: usize, body_end: usize, ke
     None
 }
 
+fn escape_vdf_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn unescape_vdf_string(s: &str) -> String {
-    s.replace("\\\"", "\"").replace("\\\\", "\\")
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn wine_dll_overrides_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"WINEDLLOVERRIDES=(?:"([^"]*)"|'([^']*)'|(\S+))"#)
+            .expect("valid WINEDLLOVERRIDES regex")
+    })
+}
+
+fn has_launch_arg(opts: &str, arg: &str) -> bool {
+    let section = opts
+        .split_once("%command%")
+        .map(|(_, after)| after)
+        .unwrap_or(opts);
+    section
+        .split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case(arg))
+}
+
+fn has_dll_override(opts: &str, dll: &str) -> bool {
+    let Some(caps) = wine_dll_overrides_regex().captures(opts) else {
+        return false;
+    };
+    let val = caps
+        .get(1)
+        .or_else(|| caps.get(2))
+        .or_else(|| caps.get(3))
+        .map(|m| m.as_str())
+        .unwrap_or("");
+    for entry in val.split(';') {
+        let Some((names, mode)) = entry.split_once('=') else {
+            continue;
+        };
+        if !mode.to_lowercase().contains('n') {
+            continue;
+        }
+        if names
+            .split(',')
+            .any(|n| n.trim().trim_end_matches(".dll").eq_ignore_ascii_case(dll))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Merge required mod flags and `WINEDLLOVERRIDES` into a user's existing Steam `LaunchOptions`
+/// without wiping `gamemoderun`, `mangohud`, existing DLL overrides, or custom flags.
+fn merge_steam_launch_options(
+    existing: &str,
+    forced_args: &[String],
+    effective_dlls: &[String],
+) -> String {
+    let trimmed = existing.trim();
+    if trimmed.is_empty() {
+        let dll_env = if effective_dlls.is_empty() {
+            None
+        } else {
+            Some(
+                effective_dlls
+                    .iter()
+                    .map(|d| format!("{}=n,b", d))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            )
+        };
+        return build_steam_launch_options_line(forced_args, dll_env.as_deref());
+    }
+
+    let mut merged = trimmed.to_string();
+
+    // 1. Merge missing DLL overrides into existing WINEDLLOVERRIDES="..." or prepend a new one.
+    let missing_dlls: Vec<String> = effective_dlls
+        .iter()
+        .filter(|d| !has_dll_override(&merged, d))
+        .map(|d| format!("{}=n,b", d))
+        .collect();
+    if !missing_dlls.is_empty() {
+        if let Some(caps) = wine_dll_overrides_regex().captures(&merged) {
+            let full = caps.get(0).unwrap();
+            let current_val = caps
+                .get(1)
+                .or_else(|| caps.get(2))
+                .or_else(|| caps.get(3))
+                .map(|m| m.as_str())
+                .unwrap_or("");
+            let combined = if current_val.trim().is_empty() {
+                missing_dlls.join(";")
+            } else {
+                format!("{};{}", current_val.trim_end_matches(';'), missing_dlls.join(";"))
+            };
+            let replacement = format!("WINEDLLOVERRIDES=\"{}\"", combined);
+            merged.replace_range(full.start()..full.end(), &replacement);
+        } else {
+            merged = format!("WINEDLLOVERRIDES=\"{}\" {}", missing_dlls.join(";"), merged);
+        }
+    }
+
+    // 2. Ensure %command% is present when env prefixes or forced args are used.
+    if !merged.contains("%command%") {
+        if let Some(caps) = wine_dll_overrides_regex().captures(&merged) {
+            let full = caps.get(0).unwrap();
+            let prefix = merged[..full.end()].trim();
+            let rest = merged[full.end()..].trim();
+            merged = if rest.is_empty() {
+                format!("{} %command%", prefix)
+            } else {
+                format!("{} %command% {}", prefix, rest)
+            };
+        } else {
+            merged = format!("%command% {}", merged);
+        }
+    }
+
+    // 3. Append any missing forced CLI arguments after %command%.
+    for arg in forced_args {
+        if !has_launch_arg(&merged, arg) {
+            merged.push(' ');
+            merged.push_str(arg);
+        }
+    }
+
+    merged
 }
 
 fn check_localconfig_synced_in_text(
@@ -560,6 +708,9 @@ fn check_localconfig_synced_in_text(
     forced_args: &[String],
     effective_dlls: &[String],
 ) -> bool {
+    if forced_args.is_empty() && effective_dlls.is_empty() {
+        return true;
+    }
     let Some((bs, be)) = find_steam_app_block_in_localconfig(vdf, app_id) else {
         return false;
     };
@@ -567,20 +718,30 @@ fn check_localconfig_synced_in_text(
         return false;
     };
     let opts = unescape_vdf_string(&vdf[vs..ve]);
-    let all_args = forced_args.iter().all(|a| opts.contains(a));
-    let all_dlls = effective_dlls.iter().all(|d| opts.contains(d));
+    let all_args = forced_args.iter().all(|a| has_launch_arg(&opts, a));
+    let all_dlls = effective_dlls.iter().all(|d| has_dll_override(&opts, d));
     all_args && all_dlls
 }
 
-fn update_localconfig_launch_options(vdf: &str, app_id: &str, desired_escaped: &str) -> Option<String> {
+fn update_localconfig_launch_options(
+    vdf: &str,
+    app_id: &str,
+    forced_args: &[String],
+    effective_dlls: &[String],
+) -> Option<String> {
     let (bs, be) = find_steam_app_block_in_localconfig(vdf, app_id)?;
     if let Some((vs, ve)) = find_vdf_direct_value_range(vdf, bs, be, "LaunchOptions") {
+        let existing = unescape_vdf_string(&vdf[vs..ve]);
+        let merged = merge_steam_launch_options(&existing, forced_args, effective_dlls);
+        let desired_escaped = escape_vdf_string(&merged);
         let mut out = String::with_capacity(vdf.len() + desired_escaped.len());
         out.push_str(&vdf[..vs]);
-        out.push_str(desired_escaped);
+        out.push_str(&desired_escaped);
         out.push_str(&vdf[ve..]);
         return Some(out);
     }
+    let merged = merge_steam_launch_options("", forced_args, effective_dlls);
+    let desired_escaped = escape_vdf_string(&merged);
     let body_trimmed_end = vdf[bs..be].trim_end().len() + bs;
     let mut out = String::with_capacity(vdf.len() + desired_escaped.len() + 64);
     out.push_str(&vdf[..body_trimmed_end]);
@@ -738,30 +899,22 @@ pub fn compute_modded_launch_plan(game: &InstalledGame) -> ModdedLaunchPlan {
             ("steam-applaunch".to_string(), preview, reason)
         }
         LaunchMode::Auto => {
-            if let Some(ref custom) = game.custom_launch_command {
-                if !custom.trim().is_empty() {
-                    let preview = if let Some(ref env) = wine_dll_overrides_env {
-                        format!("WINEDLLOVERRIDES=\"{}\" {}", env, custom.trim())
-                    } else {
-                        custom.trim().to_string()
-                    };
-                    (
-                        "custom-command".to_string(),
-                        preview,
-                        "Custom launch command configured.".to_string(),
-                    )
+            if let Some(custom) = game
+                .custom_launch_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let preview = if let Some(ref env) = wine_dll_overrides_env {
+                    format!("WINEDLLOVERRIDES=\"{}\" {}", env, custom)
                 } else {
-                    auto_select_steam_or_proton(
-                        game,
-                        &forced_args,
-                        &effective_dll_overrides,
-                        wine_dll_overrides_env.as_deref(),
-                        proton.as_ref(),
-                        has_dbfz_eac_bin,
-                        can_direct_proton,
-                        steam_localconfig_synced,
-                    )
-                }
+                    custom.to_string()
+                };
+                (
+                    "custom-command".to_string(),
+                    preview,
+                    "Custom launch command configured.".to_string(),
+                )
             } else {
                 auto_select_steam_or_proton(
                     game,
@@ -799,6 +952,7 @@ pub fn compute_modded_launch_plan(game: &InstalledGame) -> ModdedLaunchPlan {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn auto_select_steam_or_proton(
     game: &InstalledGame,
     forced_args: &[String],
@@ -875,7 +1029,6 @@ pub fn sync_steam_launch_options(game: &InstalledGame) -> Result<String, String>
         .as_deref()
         .ok_or_else(|| "This game does not have a Steam AppID.".to_string())?;
     let plan = compute_modded_launch_plan(game);
-    let desired_line = plan.steam_launch_options_line.replace('"', "\\\"");
 
     let configs = find_steam_localconfigs();
     if configs.is_empty() {
@@ -887,7 +1040,12 @@ pub fn sync_steam_launch_options(game: &InstalledGame) -> Result<String, String>
         let Ok(content) = fs::read_to_string(cfg) else {
             continue;
         };
-        let Some(replaced) = update_localconfig_launch_options(&content, app_id, &desired_line) else {
+        let Some(replaced) = update_localconfig_launch_options(
+            &content,
+            app_id,
+            &plan.forced_args,
+            &plan.effective_dll_overrides,
+        ) else {
             continue;
         };
         let bak = PathBuf::from(format!("{}.unverum.bak", cfg.to_string_lossy()));
@@ -969,7 +1127,9 @@ pub fn inspect_game_health(game: &InstalledGame) -> GameHealthStatus {
         let bin_path = Path::new(bin);
         ue4ss_installed = bin_path.join("ue4ss.dll").is_file()
             || bin_path.join("UE4SS-settings.ini").is_file()
-            || bin_path.join("dwmapi.dll").is_file();
+            || bin_path.join("dwmapi.dll").is_file()
+            || bin_path.join("ue4ss").join("UE4SS.dll").is_file()
+            || bin_path.join("ue4ss").join("UE4SS-settings.ini").is_file();
 
         asi_loader_installed = bin_path.join("dsound.dll").is_file()
             || bin_path.join("dinput8.dll").is_file()
@@ -1322,8 +1482,10 @@ pub fn launch_game(
                         );
                     }
                     let mut cmd = clean_external_command(exe_path);
-                    for a in &plan.forced_args {
-                        cmd.arg(a);
+                    if modded {
+                        for a in &plan.forced_args {
+                            cmd.arg(a);
+                        }
                     }
                     cmd.stdin(Stdio::null())
                         .stdout(Stdio::null())
@@ -1699,29 +1861,19 @@ mod tests {
 	}
 }
 "#;
-        let line = build_steam_launch_options_line(&["-fileopenlog".into()], Some("dwmapi=n,b"));
-        let escaped = line.replace('"', "\\\"");
+        let forced = vec!["-fileopenlog".to_string()];
+        let dlls = vec!["dwmapi".to_string()];
 
         // First sync inserts LaunchOptions after nested "cloud" block inside Software/Valve/Steam/apps
-        let once = update_localconfig_launch_options(sample, "1384160", &escaped).unwrap();
-        assert!(check_localconfig_synced_in_text(
-            &once,
-            "1384160",
-            &["-fileopenlog".into()],
-            &["dwmapi".into()]
-        ));
+        let once = update_localconfig_launch_options(sample, "1384160", &forced, &dlls).unwrap();
+        assert!(check_localconfig_synced_in_text(&once, "1384160", &forced, &dlls));
         assert!(once.contains("\"last_sync_state\"\t\t\"synchronized\""));
         assert!(!once.contains("\"unrelated\"\t\t\"1\"\n\t\t\t\"LaunchOptions\""));
 
         // Second sync must be idempotent and not corrupt escaped quotes
-        let twice = update_localconfig_launch_options(&once, "1384160", &escaped).unwrap();
+        let twice = update_localconfig_launch_options(&once, "1384160", &forced, &dlls).unwrap();
         assert_eq!(once, twice);
-        assert!(check_localconfig_synced_in_text(
-            &twice,
-            "1384160",
-            &["-fileopenlog".into()],
-            &["dwmapi".into()]
-        ));
+        assert!(check_localconfig_synced_in_text(&twice, "1384160", &forced, &dlls));
     }
 
     #[test]
@@ -1752,5 +1904,107 @@ mod tests {
         assert!(entry.contains("StartupWMClass=app.unverum.linux\n"));
         assert!(entry.contains("Icon=/home/u/.local/share/icons/hicolor/256x256/apps/app.unverum.linux.png\n"));
         assert!(entry.contains("Exec=\"/opt/Universal Will Launcher.AppImage\" %u\n"));
+    }
+
+    #[test]
+    fn vdf_sync_preserves_existing_user_options_and_avoids_dll_false_match() {
+        let sample = r#""UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"2157560"
+					{
+						"LaunchOptions"		"gamemoderun WINEDLLOVERRIDES=\"dsound=n,b\" PROTON_VERSION=1 %command% -dx11"
+					}
+				}
+			}
+		}
+	}
+}
+"#;
+        // PROTON_VERSION=1 must NOT falsely satisfy `version` DLL override!
+        assert!(!check_localconfig_synced_in_text(
+            sample,
+            "2157560",
+            &["-fileopenlog".into()],
+            &["version".into()]
+        ));
+
+        let merged = update_localconfig_launch_options(
+            sample,
+            "2157560",
+            &["-fileopenlog".into()],
+            &["dwmapi".into()],
+        )
+        .unwrap();
+        assert!(merged.contains("gamemoderun"));
+        assert!(merged.contains("dsound=n,b;dwmapi=n,b"));
+        assert!(merged.contains("-dx11 -fileopenlog"));
+        assert!(check_localconfig_synced_in_text(
+            &merged,
+            "2157560",
+            &["-fileopenlog".into()],
+            &["dsound".into(), "dwmapi".into()]
+        ));
+        // Second sync is idempotent
+        let merged_twice = update_localconfig_launch_options(
+            &merged,
+            "2157560",
+            &["-fileopenlog".into()],
+            &["dwmapi".into()],
+        )
+        .unwrap();
+        assert_eq!(merged, merged_twice);
+
+        // Escaping backslashes before quotes round-trips cleanly
+        let raw = r#"FOO="C:\Games\Test" %command%"#;
+        assert_eq!(unescape_vdf_string(&escape_vdf_string(raw)), raw);
+    }
+
+    #[test]
+    fn parse_compat_tool_mapping_ignores_decoy_blocks_outside_compat_section() {
+        let vdf = r#""InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"Accounts"
+				{
+					"0"
+					{
+						"name"		"WrongDecoyName"
+					}
+				}
+				"CompatToolMapping"
+				{
+					"0"
+					{
+						"name"		"proton-cachyos-slr"
+					}
+					"1384160"
+					{
+						"name"		"DW-Proton Latest"
+					}
+				}
+			}
+		}
+	}
+}
+"#;
+        assert_eq!(parse_compat_tool_mapping(vdf, "0").as_deref(), Some("proton-cachyos-slr"));
+        assert_eq!(
+            parse_compat_tool_mapping(vdf, "1384160").as_deref(),
+            Some("DW-Proton Latest")
+        );
+        assert_eq!(parse_compat_tool_mapping(vdf, "999999"), None);
     }
 }

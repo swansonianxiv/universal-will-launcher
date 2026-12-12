@@ -12,6 +12,7 @@ import {
 import type { InstalledGame, NavTab } from "../types";
 
 interface SidebarProps {
+  appVersion: string;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   activeGame: InstalledGame | null;
@@ -24,6 +25,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  appVersion,
   activeTab,
   onSelectTab,
   activeGame,
@@ -86,7 +88,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
             Universal Will
           </span>
-          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">v0.1.4</span>
+          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+            v{appVersion}
+          </span>
         </div>
       </div>
 

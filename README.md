@@ -8,7 +8,7 @@ A native Linux mod manager for Unreal Engine 4 & 5 games inspired by [Unverum](h
   - Automatically reads `libraryfolders.vdf` and `appmanifest_*.acf` across native Steam, Flatpak Steam, Snap Steam, and secondary drives.
   - Supports all 15 official Unverum games (Dragon Ball: Sparking! ZERO, Guilty Gear -Strive-, Dragon Ball FighterZ, Granblue Fantasy Versus: Rising & Versus, DNF Duel, KOF XV, My Hero One's Justice 2, Scarlet Nexus, Tales of Arise, Demon Slayer: Hinokami Chronicles, Kingdom Hearts III, Jump Force, THE IDOLM@STER STARLIT SEASON, Shin Megami Tensei V: Vengeance) **plus** any other Unreal Engine 4/5 game in Steam or custom directories (Heroic, Lutris, Bottles, manual paths).
 - **Modern UI**
-  - Dark grey & cobalt blue theme (`Slate Cobalt`) by default, powered by CSS theme tokens (`Graphite Sky` and `Abyss Navy` included; easy to add more).
+  - Dark grey & cobalt blue theme (`Graphite Cobalt`) by default, powered by CSS theme tokens (`Graphite Sky`, `Ink Navy`, and retro RPG-inspired `Materia` included; easy to add more).
   - Drag-and-drop mod load order, file/PAK conflict warnings, individual `.pak` toggle drawer, and Mod Profiles / Loadouts.
 - **Native Unverum Deployment Engine**
   - Automatically builds `Content/Paks/~mods` with Unverum's priority prefixes (`a/`, `b/`, ..., `~a/`) and `_9_P` renaming.

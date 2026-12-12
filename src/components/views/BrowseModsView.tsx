@@ -121,7 +121,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
     setShowAllSubcats(false);
     setSubCategoryCounts({});
     setAllCategories([]);
-  }, [activeGame?.id, modelType]);
+  }, [modelType]);
 
   const loadCategories = useCallback(async () => {
     if (!gbId) return;

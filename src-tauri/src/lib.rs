@@ -31,30 +31,19 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
-            // Ensure X11/XWayland window icon is set and KDE Plasma Wayland desktop/icon files exist.
+            // Ensure X11/XWayland window icon is set. Desktop/icon/protocol integration runs
+            // inside get_bootstrap_state before checking protocol status so first launch never races.
             if let (Some(window), Some(icon)) =
                 (app.get_webview_window("main"), app.default_window_icon().cloned())
             {
                 let _ = window.set_icon(icon);
             }
-            let auto_register = app
-                .state::<AppState>()
-                .lock()
-                .settings
-                .auto_register_protocol;
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = launcher::ensure_desktop_integration(auto_register);
-            });
 
-            let args: Vec<String> = std::env::args().collect();
-            for arg in args.iter().skip(1) {
+            // Queue cold-start unverum: deep links so the frontend drains them after bootstrap completes.
+            let state = app.state::<AppState>();
+            for arg in std::env::args().skip(1) {
                 if arg.starts_with("unverum:") {
-                    let uri = arg.clone();
-                    let handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-                        let _ = handle.emit("unverum-deep-link", uri);
-                    });
+                    state.push_pending_deep_link(arg);
                 }
             }
             Ok(())

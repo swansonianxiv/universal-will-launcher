@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   BootstrapPayload,
+  CreatedProfileResult,
   DeepLinkResolved,
   DeployResult,
   GameBananaCategory,
@@ -62,7 +63,7 @@ export const api = {
     rootCategory: string | null,
     subCategory: string | null,
   ) => invoke<ModItem>("update_mod_categories", { modId, rootCategory, subCategory }),
-  deleteMod: (modId: string) => invoke<string>("delete_mod", { modId }),
+  deleteMod: (modId: string) => invoke<ModItem[]>("delete_mod", { modId }),
   bulkSetModsEnabled: (gameId: string, modIds: string[], enabled: boolean) =>
     invoke<ModItem[]>("bulk_set_mods_enabled", { gameId, modIds, enabled }),
   bulkDeleteMods: (gameId: string, modIds: string[]) =>
@@ -78,7 +79,8 @@ export const api = {
     name: string;
     description: string;
     copyFromCurrent: boolean;
-  }) => invoke<ModProfile>("create_profile", params),
+    sourceProfileId?: string | null;
+  }) => invoke<CreatedProfileResult>("create_profile", params),
   switchProfile: (gameId: string, profileId: string) =>
     invoke<ModItem[]>("switch_profile", { gameId, profileId }),
   renameProfile: (profileId: string, name: string, description: string) =>

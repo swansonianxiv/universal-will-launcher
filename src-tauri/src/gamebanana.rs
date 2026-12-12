@@ -14,19 +14,21 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-static CATEGORY_CACHE: OnceLock<Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>>> =
-    OnceLock::new();
-static SUBCATEGORY_COUNTS_CACHE: OnceLock<Mutex<HashMap<(String, u64), HashMap<u64, u64>>>> =
-    OnceLock::new();
+type CategoryCache = HashMap<(u64, String), Vec<GameBananaCategory>>;
+type SubcategoryCountsCache = HashMap<(String, u64), HashMap<u64, u64>>;
+
+static CATEGORY_CACHE: OnceLock<Mutex<CategoryCache>> = OnceLock::new();
+static SUBCATEGORY_COUNTS_CACHE: OnceLock<Mutex<SubcategoryCountsCache>> = OnceLock::new();
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 const API_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn category_cache() -> &'static Mutex<HashMap<(u64, String), Vec<GameBananaCategory>>> {
+fn category_cache() -> &'static Mutex<CategoryCache> {
     CATEGORY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn subcategory_counts_cache() -> &'static Mutex<HashMap<(String, u64), HashMap<u64, u64>>> {
+fn subcategory_counts_cache() -> &'static Mutex<SubcategoryCountsCache> {
     SUBCATEGORY_COUNTS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -44,7 +46,11 @@ pub fn clear_category_cache() {
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent("UniversalWillLauncher/0.1.4 (+https://github.com/swansonianxiv/universal-will-launcher)")
+            .user_agent(concat!(
+                "UniversalWillLauncher/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://github.com/swansonianxiv/universal-will-launcher)"
+            ))
             .connect_timeout(Duration::from_secs(20))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
@@ -241,10 +247,22 @@ fn parse_mod_record(v: &Value, fallback_model: &str) -> Option<GameBananaModSumm
 }
 
 fn normalize_model(model_type: &str) -> &'static str {
-    match model_type {
-        "Wip" | "WiPs" => "Wip",
-        "Sound" | "Sounds" => "Sound",
+    match model_type.trim().to_ascii_lowercase().as_str() {
+        "wip" | "wips" => "Wip",
+        "sound" | "sounds" => "Sound",
         _ => "Mod",
+    }
+}
+
+fn validate_model_type(model_type: &str) -> Result<&'static str, String> {
+    match model_type.trim().to_ascii_lowercase().as_str() {
+        "mod" | "mods" => Ok("Mod"),
+        "wip" | "wips" => Ok("Wip"),
+        "sound" | "sounds" => Ok("Sound"),
+        other => Err(format!(
+            "Unsupported GameBanana submission type '{}' (expected Mod, Wip, or Sound)",
+            other
+        )),
     }
 }
 
@@ -271,7 +289,7 @@ pub async fn fetch_categories(
     );
 
     let first_resp = client
-        .get(&format!("{}&_nPage=1", base_url))
+        .get(format!("{}&_nPage=1", base_url))
         .timeout(API_TIMEOUT)
         .send()
         .await
@@ -443,6 +461,7 @@ pub async fn fetch_subcategory_counts(
     Ok(counts)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_feed(
     gamebanana_id: u64,
     model_type: &str,
@@ -536,6 +555,11 @@ pub async fn fetch_feed(
         })
         .unwrap_or_default();
 
+    // Enforce SFW filter locally too because GameBanana's apiv6 `_sbIsNsfw` arg can leak NSFW entries.
+    if !include_nsfw {
+        records.retain(|r| !r.is_nsfw);
+    }
+
     // If user combined text search with a category/character filter, enforce category membership!
     if search_trimmed.is_some() {
         if let Some(target_cid) = effective_cat_id {
@@ -578,10 +602,11 @@ pub async fn fetch_mod_details(
     mod_id: u64,
 ) -> Result<GameBananaModSummary, String> {
     let client = http_client();
+    let model = normalize_model(model_type);
     let props = "_idRow,_sName,_sModelName,_sProfileUrl,_aSubmitter,_tsDateUpdated,_tsDateAdded,_aPreviewMedia,_sText,_sDescription,_aCategory,_aSuperCategory,_aGame,_nViewCount,_nLikeCount,_nDownloadCount,_aFiles,_bIsNsfw";
     let url = format!(
         "https://gamebanana.com/apiv6/{}/{}?_csvProperties={}",
-        model_type, mod_id, props
+        model, mod_id, props
     );
     let resp = client
         .get(&url)
@@ -622,7 +647,7 @@ pub fn parse_unverum_uri(raw: &str) -> Result<DeepLinkInstallPayload, String> {
         }
 
         let download_url = parts[0].trim().to_string();
-        let model_type = parts[1].trim().to_string();
+        let model_type = validate_model_type(parts[1])?.to_string();
         let mod_id = parts[2]
             .trim()
             .parse::<u64>()
@@ -689,10 +714,9 @@ pub async fn download_archive_with_progress(
     let safe_name = crate::mods::sanitize_folder_name(file_name);
     let target_path = dl_dir.join(format!("{}_{}", task_id, safe_name));
 
-    let resp = client
-        .get(download_url)
-        .send()
+    let resp = tokio::time::timeout(API_TIMEOUT, client.get(download_url).send())
         .await
+        .map_err(|_| "Download timed out waiting for GameBanana server response.".to_string())?
         .map_err(|e| format!("Download request failed: {}", e))?;
 
     if !resp.status().is_success() {
@@ -723,7 +747,10 @@ pub async fn download_archive_with_progress(
     );
 
     let transfer_res: Result<(), String> = async {
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = tokio::time::timeout(DOWNLOAD_CHUNK_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| "Download stalled for 60 seconds and was aborted.".to_string())?
+        {
             let bytes = chunk.map_err(|e| format!("Stream read error: {}", e))?;
             file.write_all(&bytes)
                 .await
@@ -833,5 +860,14 @@ mod tests {
                 "https://images.gamebanana.com/img/ss/mods/two.jpg",
             ]
         );
+    }
+
+    #[test]
+    fn parse_unverum_uri_normalizes_case_and_rejects_invalid_model_type() {
+        let wip = parse_unverum_uri("unverum:https://gamebanana.com/mmdl/12,wips,34").unwrap();
+        assert_eq!(wip.model_type, "Wip");
+        let sound = parse_unverum_uri("unverum:https://gamebanana.com/mmdl/12,SOUNDS,34").unwrap();
+        assert_eq!(sound.model_type, "Sound");
+        assert!(parse_unverum_uri("unverum:https://gamebanana.com/mmdl/12,../../evil,34").is_err());
     }
 }

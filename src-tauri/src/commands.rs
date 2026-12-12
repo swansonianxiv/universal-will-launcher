@@ -13,8 +13,8 @@ use crate::mods::{
 use crate::steam;
 use crate::storage::{
     apply_profile_to_mods, decode_profile_share_code, encode_profile_share_code,
-    ensure_default_profile, mods_root_dir, save_state_to_disk, sync_active_profile_from_mods,
-    AppState, ShareableProfileCode,
+    ensure_default_profile, mods_root_dir, normalize_game_mod_priorities, save_state_to_disk,
+    sync_active_profile_from_mods, AppState, ShareableProfileCode,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ use tauri::{AppHandle, Emitter, State};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapPayload {
+    pub app_version: String,
     pub catalog: Vec<GameDefinition>,
     pub games: Vec<InstalledGame>,
     pub mods: Vec<ModItem>,
@@ -34,6 +35,7 @@ pub struct BootstrapPayload {
     pub settings: AppSettings,
     pub protocol_status: ProtocolStatus,
     pub detected_steam_roots: Vec<String>,
+    pub pending_deep_links: Vec<String>,
 }
 
 fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<InstalledGame>) {
@@ -109,9 +111,17 @@ fn backfill_mod_categories(mods: &mut [ModItem]) {
 
 #[tauri::command]
 pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let custom_scan_dirs = state.lock().settings.custom_scan_dirs.clone();
+    let (custom_scan_dirs, auto_register) = {
+        let data = state.lock();
+        (
+            data.settings.custom_scan_dirs.clone(),
+            data.settings.auto_register_protocol,
+        )
+    };
 
     let (scanned, steam_roots, protocol_status) = tauri::async_runtime::spawn_blocking(move || {
+        // Ensure desktop/icon/protocol integration finishes before querying protocol status.
+        let _ = launcher::ensure_desktop_integration(auto_register);
         let scanned = steam::scan_all_games(&custom_scan_dirs);
         let steam_roots: Vec<String> = steam::discover_steam_roots()
             .into_iter()
@@ -142,8 +152,10 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
     }
 
     let _ = save_state_to_disk(&data);
+    let pending_deep_links = state.take_pending_deep_links();
 
     Ok(BootstrapPayload {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         catalog: builtin_game_catalog(),
         games: data.games.clone(),
         mods: data.mods.clone(),
@@ -151,6 +163,7 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
         settings: data.settings.clone(),
         protocol_status,
         detected_steam_roots: steam_roots,
+        pending_deep_links,
     })
 }
 
@@ -227,6 +240,7 @@ pub fn remove_game(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn update_game_settings(
     state: State<'_, AppState>,
     game_id: String,
@@ -356,18 +370,13 @@ pub async fn import_local_mod(
     .await
     .map_err(|e| format!("Import task failed: {}", e))??;
 
-    let next_priority = {
-        let data = state.lock();
-        data.mods.iter().filter(|m| m.game_id == game_id).count()
-    };
-
     let game_id_inspect = game_id.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || {
+    let mut item = tauri::async_runtime::spawn_blocking(move || {
         inspect_mod_folder(
             &game_id_inspect,
             &folder_name,
             &dest_path,
-            next_priority,
+            0,
             Some(derived_name),
             None,
         )
@@ -376,6 +385,8 @@ pub async fn import_local_mod(
     .map_err(|e| format!("Mod inspection failed: {}", e))?;
 
     let mut data = state.lock();
+    normalize_game_mod_priorities(&mut data, &game_id);
+    item.priority = data.mods.iter().filter(|m| m.game_id == game_id).count();
     data.mods.push(item.clone());
     sync_active_profile_from_mods(&mut data, &game_id);
     save_state_to_disk(&data)?;
@@ -531,8 +542,8 @@ fn safe_remove_mod_dirs_within(paths: &[PathBuf], base_root: &Path) {
 }
 
 #[tauri::command]
-pub async fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<String, String> {
-    let (removed_game_id, path_to_remove) = {
+pub async fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<Vec<ModItem>, String> {
+    let (path_to_remove, remaining_mods) = {
         let mut data = state.lock();
         let pos = data
             .mods
@@ -540,9 +551,17 @@ pub async fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<St
             .position(|m| m.id == mod_id)
             .ok_or_else(|| "Mod not found".to_string())?;
         let removed = data.mods.remove(pos);
+        normalize_game_mod_priorities(&mut data, &removed.game_id);
         sync_active_profile_from_mods(&mut data, &removed.game_id);
         save_state_to_disk(&data)?;
-        (removed.game_id, PathBuf::from(removed.folder_path))
+        let mut game_mods: Vec<ModItem> = data
+            .mods
+            .iter()
+            .filter(|m| m.game_id == removed.game_id)
+            .cloned()
+            .collect();
+        game_mods.sort_by_key(|m| m.priority);
+        (PathBuf::from(removed.folder_path), game_mods)
     };
 
     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -550,7 +569,7 @@ pub async fn delete_mod(state: State<'_, AppState>, mod_id: String) -> Result<St
     })
     .await;
 
-    Ok(removed_game_id)
+    Ok(remaining_mods)
 }
 
 #[tauri::command]
@@ -599,6 +618,7 @@ pub async fn bulk_delete_mods(
                 true
             }
         });
+        normalize_game_mod_priorities(&mut data, &game_id);
         sync_active_profile_from_mods(&mut data, &game_id);
         save_state_to_disk(&data)?;
         let mut game_mods: Vec<ModItem> = data
@@ -717,6 +737,13 @@ pub async fn launch_game_cmd(
     Ok(msg)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedProfileResult {
+    pub profile: ModProfile,
+    pub mods: Vec<ModItem>,
+}
+
 #[tauri::command]
 pub fn create_profile(
     state: State<'_, AppState>,
@@ -724,14 +751,22 @@ pub fn create_profile(
     name: String,
     description: String,
     copy_from_current: bool,
-) -> Result<ModProfile, String> {
+    source_profile_id: Option<String>,
+) -> Result<CreatedProfileResult, String> {
     let trimmed = name.trim().to_string();
     if trimmed.is_empty() {
         return Err("Profile name cannot be empty".into());
     }
     let mut data = state.lock();
+    sync_active_profile_from_mods(&mut data, &game_id);
     let now = Utc::now().to_rfc3339();
-    let mods_snapshot = if copy_from_current {
+    let mods_snapshot = if let Some(ref src_id) = source_profile_id {
+        data.profiles
+            .iter()
+            .find(|p| p.id == *src_id && p.game_id == game_id)
+            .map(|p| p.mods.clone())
+            .ok_or_else(|| "Source profile not found".to_string())?
+    } else if copy_from_current {
         data.mods
             .iter()
             .filter(|m| m.game_id == game_id)
@@ -772,7 +807,17 @@ pub fn create_profile(
     data.profiles.push(profile.clone());
     apply_profile_to_mods(&mut data, &game_id, &profile.id)?;
     save_state_to_disk(&data)?;
-    Ok(profile)
+    let mut updated_mods: Vec<ModItem> = data
+        .mods
+        .iter()
+        .filter(|m| m.game_id == game_id)
+        .cloned()
+        .collect();
+    updated_mods.sort_by_key(|m| m.priority);
+    Ok(CreatedProfileResult {
+        profile,
+        mods: updated_mods,
+    })
 }
 
 #[tauri::command]
@@ -988,6 +1033,7 @@ pub fn open_path_in_file_manager(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn gb_fetch_feed(
     gamebanana_id: u64,
     model_type: String,
@@ -1091,11 +1137,6 @@ pub async fn gb_download_and_install(
         },
     );
 
-    let next_priority = {
-        let data = state.lock();
-        data.mods.iter().filter(|m| m.game_id == game_id).count()
-    };
-
     let meta = UnverumModJson {
         submitter: Some(mod_summary.author.clone()),
         description: Some(mod_summary.description.clone()),
@@ -1129,7 +1170,7 @@ pub async fn gb_download_and_install(
             &game_id_bg,
             &folder_name,
             &dest_path,
-            next_priority,
+            0,
             Some(mod_name_bg),
             Some(meta),
         );
@@ -1138,7 +1179,7 @@ pub async fn gb_download_and_install(
     .await
     .map_err(|e| format!("Extraction task failed: {}", e))?;
 
-    let item = match extract_and_inspect {
+    let mut item = match extract_and_inspect {
         Ok(item) => item,
         Err(err) => {
             let _ = app.emit(
@@ -1160,6 +1201,8 @@ pub async fn gb_download_and_install(
 
     {
         let mut data = state.lock();
+        normalize_game_mod_priorities(&mut data, &game_id);
+        item.priority = data.mods.iter().filter(|m| m.game_id == game_id).count();
         data.mods.push(item.clone());
         sync_active_profile_from_mods(&mut data, &game_id);
         save_state_to_disk(&data)?;

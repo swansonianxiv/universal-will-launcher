@@ -1,33 +1,23 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DeployMode {
+    #[default]
     Copy,
     Hardlink,
     Symlink,
 }
 
-impl Default for DeployMode {
-    fn default() -> Self {
-        DeployMode::Copy
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum LaunchMode {
+    #[default]
     Auto,
     SteamApplaunch,
     DirectProton,
     CustomCommand,
-}
-
-impl Default for LaunchMode {
-    fn default() -> Self {
-        LaunchMode::Auto
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,7 +25,6 @@ impl Default for LaunchMode {
 pub enum GameSource {
     Steam,
     CustomDirectory,
-    Emulator,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
