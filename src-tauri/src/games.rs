@@ -538,6 +538,10 @@ pub fn build_installed_game(
             proton_launch_hint: d.proton_launch_hint.clone(),
             notes: d.notes.clone(),
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         })
     } else {
         let dir_name = install_dir
@@ -600,6 +604,10 @@ pub fn build_installed_game(
                 "Auto-detected Unreal Engine directory. Automatically forces -fileopenlog when starting with mods.".into(),
             ),
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         })
     }
 }

@@ -446,6 +446,10 @@ pub fn inspect_single_game_directory(
             proton_launch_hint: None,
             notes: Some("Configured directly from Paks folder.".into()),
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         });
     }
 

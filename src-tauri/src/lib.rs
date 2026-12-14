@@ -81,10 +81,15 @@ pub fn run() {
             commands::gb_fetch_categories,
             commands::gb_fetch_subcategory_counts,
             commands::gb_clear_cache,
+            commands::check_mod_updates,
             commands::gb_download_and_install,
             commands::resolve_unverum_uri,
             commands::register_protocol,
             commands::get_mods_storage_dir,
+            commands::get_last_launch_log,
+            commands::list_available_protons,
+            commands::fix_paks_mods_casing,
+            commands::install_ue4ss_from_archive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Universal Will Launcher");

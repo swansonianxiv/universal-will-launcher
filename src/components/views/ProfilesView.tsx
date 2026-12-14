@@ -1,6 +1,23 @@
-import React, { useState } from "react";
-import { Plus, Check, Trash2, Edit3, Copy, X, Share2, Download } from "lucide-react";
-import type { InstalledGame, ModProfile } from "../../types";
+import React, { useState, useEffect } from "react";
+import {
+  Plus,
+  Check,
+  Trash2,
+  Edit3,
+  Copy,
+  X,
+  Share2,
+  Download,
+  AlertTriangle,
+  Loader2,
+} from "lucide-react";
+import type {
+  ImportedProfileResult,
+  InstalledGame,
+  MissingSharedMod,
+  ModProfile,
+} from "../../types";
+import { ConfirmModal } from "../ConfirmModal";
 
 interface ProfilesViewProps {
   activeGame: InstalledGame | null;
@@ -16,7 +33,8 @@ interface ProfilesViewProps {
   onRenameProfile: (profileId: string, name: string, description: string) => Promise<void>;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onExportProfileCode: (profileId: string) => Promise<void>;
-  onImportProfileCode: (code: string) => Promise<void>;
+  onImportProfileCode: (code: string) => Promise<ImportedProfileResult | undefined>;
+  onDownloadMissingMods: (profileId: string, items: MissingSharedMod[]) => Promise<number[]>;
 }
 
 export const ProfilesView: React.FC<ProfilesViewProps> = ({
@@ -29,6 +47,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   onDeleteProfile,
   onExportProfileCode,
   onImportProfileCode,
+  onDownloadMissingMods,
 }) => {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -39,6 +58,13 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
+  const [confirmDeleteProfile, setConfirmDeleteProfile] = useState<ModProfile | null>(null);
+  const [importResult, setImportResult] = useState<ImportedProfileResult | null>(null);
+  const [downloadingMissing, setDownloadingMissing] = useState(false);
+
+  useEffect(() => {
+    setImportResult(null);
+  }, [activeGame?.id]);
 
   if (!activeGame) {
     return (
@@ -106,9 +132,14 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             e.preventDefault();
             if (!importCode.trim()) return;
             try {
-              await onImportProfileCode(importCode.trim());
+              const res = await onImportProfileCode(importCode.trim());
               setImportCode("");
               setImporting(false);
+              if (res && (res.missingModDetails.length > 0 || res.gameMismatch)) {
+                setImportResult(res);
+              } else {
+                setImportResult(null);
+              }
             } catch {
               // toast already shown by parent
             }
@@ -148,6 +179,100 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             </button>
           </div>
         </form>
+      )}
+
+      {importResult && (
+        <div className="p-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--warning)]/40 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+              <AlertTriangle className="w-4 h-4 text-[var(--warning)] shrink-0" strokeWidth={1.5} />
+              <span>Imported &ldquo;{importResult.profile.name}&rdquo;</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setImportResult(null)}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+            >
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
+
+          {importResult.gameMismatch && (
+            <div className="px-3 py-2 rounded-lg bg-[var(--warning)]/10 border border-[var(--warning)]/30 text-xs text-[var(--warning)]">
+              Game mismatch: share code was exported from{" "}
+              <span className="font-mono">{importResult.sourceGameId || "another game"}</span>,
+              while the active game is <span className="font-mono">{activeGame.id}</span>.
+            </div>
+          )}
+
+          {importResult.missingModDetails.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="text-xs text-[var(--text-secondary)]">
+                {importResult.missingModDetails.length} mod
+                {importResult.missingModDetails.length === 1 ? "" : "s"} not installed locally:
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {importResult.missingModDetails.map((m, idx) => (
+                  <span
+                    key={`${m.name}-${idx}`}
+                    className="px-2 py-1 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                  >
+                    {m.name}
+                    {m.gbId === null && (
+                      <span className="ml-1.5 text-[11px] text-[var(--text-muted)]">(local)</span>
+                    )}
+                  </span>
+                ))}
+              </div>
+              {(() => {
+                const downloadable = importResult.missingModDetails.filter(
+                  (m): m is MissingSharedMod & { gbId: number } => m.gbId !== null,
+                );
+                if (downloadable.length === 0) return null;
+                return (
+                  <div className="pt-1 flex items-center justify-end">
+                    <button
+                      type="button"
+                      disabled={downloadingMissing}
+                      onClick={async () => {
+                        setDownloadingMissing(true);
+                        try {
+                          const downloadedGbIds = await onDownloadMissingMods(
+                            importResult.profile.id,
+                            downloadable,
+                          );
+                          const doneSet = new Set(downloadedGbIds);
+                          setImportResult((prev) => {
+                            if (!prev) return null;
+                            const remaining = prev.missingModDetails.filter(
+                              (m) => m.gbId === null || !doneSet.has(m.gbId),
+                            );
+                            if (remaining.length === 0 && !prev.gameMismatch) return null;
+                            return { ...prev, missingModDetails: remaining };
+                          });
+                        } finally {
+                          setDownloadingMissing(false);
+                        }
+                      }}
+                      className="h-8 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-xs font-medium text-white flex items-center gap-2 transition-colors duration-150 cursor-pointer"
+                    >
+                      {downloadingMissing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      )}
+                      <span>
+                        {downloadingMissing
+                          ? "Downloading"
+                          : `Download ${downloadable.length} from GameBanana`}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </div>
       )}
 
       {creating && (
@@ -338,7 +463,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   {profiles.length > 1 && (
                     <button
                       title="Delete"
-                      onClick={() => onDeleteProfile(profile.id)}
+                      onClick={() => setConfirmDeleteProfile(profile)}
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" strokeWidth={1.5} />
@@ -350,6 +475,22 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           );
         })}
       </div>
+
+      <ConfirmModal
+        isOpen={confirmDeleteProfile !== null}
+        title="Delete profile?"
+        description={
+          confirmDeleteProfile
+            ? `Delete profile "${confirmDeleteProfile.name}"? Installed mod files will not be deleted.`
+            : ""
+        }
+        onConfirm={async () => {
+          if (confirmDeleteProfile) {
+            await onDeleteProfile(confirmDeleteProfile.id);
+          }
+        }}
+        onCancel={() => setConfirmDeleteProfile(null)}
+      />
     </div>
   );
 };

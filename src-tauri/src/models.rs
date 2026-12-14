@@ -94,6 +94,14 @@ pub struct InstalledGame {
     pub proton_launch_hint: Option<String>,
     pub notes: Option<String>,
     pub last_deployed_at: Option<String>,
+    #[serde(default)]
+    pub proton_override: Option<String>,
+    #[serde(default)]
+    pub use_gamemode: bool,
+    #[serde(default)]
+    pub use_mangohud: bool,
+    #[serde(default)]
+    pub extra_env: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +155,8 @@ pub struct ModItem {
     pub homepage_url: Option<String>,
     pub gamebanana_mod_id: Option<u64>,
     pub gamebanana_model_type: Option<String>,
+    #[serde(default)]
+    pub gamebanana_date_updated: Option<u64>,
     pub installed_at: String,
     pub updated_at: Option<String>,
     pub size_bytes: u64,
@@ -204,6 +214,9 @@ pub struct GameHealthStatus {
     pub asi_loader_installed: bool,
     pub dbfz_eac_bypass_ready: bool,
     pub sz_modlib_installed: bool,
+    pub deploy_up_to_date: bool,
+    pub same_filesystem_for_hardlink: bool,
+    pub has_case_conflict_mods_dir: bool,
     pub proton_launch_hint: Option<String>,
     pub warnings: Vec<String>,
     pub launch_plan: ModdedLaunchPlan,
@@ -235,6 +248,10 @@ pub struct AppSettings {
     pub selected_game_id: Option<String>,
     #[serde(default)]
     pub active_profiles: HashMap<String, String>, // game_id -> profile_id
+    #[serde(default)]
+    pub custom_mods_dir: Option<String>,
+    #[serde(default)]
+    pub mute_theme_sfx: bool,
 }
 
 impl Default for AppSettings {
@@ -248,6 +265,8 @@ impl Default for AppSettings {
             auto_register_protocol: true,
             selected_game_id: None,
             active_profiles: HashMap::new(),
+            custom_mods_dir: None,
+            mute_theme_sfx: false,
         }
     }
 }
@@ -314,6 +333,25 @@ pub struct GameBananaModSummary {
     pub game_id: Option<u64>,
     pub game_name: Option<String>,
     pub files: Vec<GameBananaFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModUpdateInfo {
+    pub mod_id: String,
+    pub gamebanana_mod_id: u64,
+    pub model_type: String,
+    pub mod_name: String,
+    pub latest_date_updated: u64,
+    pub mod_summary: GameBananaModSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingSharedMod {
+    pub name: String,
+    pub gb_id: Option<u64>,
+    pub model_type: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

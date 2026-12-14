@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { GameDefinition, InstalledGame } from "../types";
 import { CustomSelect } from "./CustomSelect";
+import { ConfirmModal } from "./ConfirmModal";
 
 interface GameSelectorModalProps {
   isOpen: boolean;
@@ -48,11 +49,15 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
   const [customName, setCustomName] = useState("");
   const [customGbId, setCustomGbId] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [confirmRemoveGame, setConfirmRemoveGame] = useState<InstalledGame | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setConfirmRemoveGame(null);
+      return;
+    }
     const mainEl = document.querySelector("main");
     const prevOverflow = mainEl?.style.overflowY ?? "";
     if (mainEl) mainEl.style.overflowY = "hidden";
@@ -111,7 +116,9 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
     }
   };
 
-  return createPortal(
+  return (
+    <>
+      {createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -315,7 +322,7 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
                       title="Remove game from list"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onRemoveGame(game.id);
+                        setConfirmRemoveGame(game);
                       }}
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] transition-colors duration-150 cursor-pointer"
                     >
@@ -329,6 +336,24 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
         </div>
       </div>
     </div>,
-    document.body,
+        document.body,
+      )}
+      <ConfirmModal
+        isOpen={confirmRemoveGame !== null}
+        title="Remove game?"
+        description={
+          confirmRemoveGame
+            ? `Remove "${confirmRemoveGame.name}" from Universal Will Launcher? Files on disk will not be deleted.`
+            : ""
+        }
+        confirmLabel="Remove"
+        onConfirm={async () => {
+          if (confirmRemoveGame) {
+            await onRemoveGame(confirmRemoveGame.id);
+          }
+        }}
+        onCancel={() => setConfirmRemoveGame(null)}
+      />
+    </>
   );
 };

@@ -1,20 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1d2432"/>
-      <stop offset="100%" stop-color="#0f141d"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="50%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#2563eb"/>
-    </linearGradient>
-    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.7"/>
-      <stop offset="100%" stop-color="#1e293b" stop-opacity="0.3"/>
-    </linearGradient>
-  </defs>
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" stroke="url(#ring)" stroke-width="12"/>
-  <path d="M150 132 L212 132 L212 292 C212 326 230 344 256 344 C282 344 300 326 300 292 L300 132 L362 132 L362 296 C362 364 318 404 256 404 C194 404 150 364 150 296 Z" fill="url(#accent)"/>
-  <path d="M256 108 L292 144 L256 180 L220 144 Z" fill="#93c5fd"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="80" fill="#111113"/>
+  <!-- Outer angled-tip U -->
+  <path fill="#ffffff" d="M128 150.5 L159 172 L159 268.5 C159 322 202 365.5 256 365.5 C310 365.5 353 322 353 268.5 L353 172 L384 150.5 L384 268.5 C384 339 326.5 396.5 256 396.5 C185.5 396.5 128 339 128 268.5 Z"/>
+  <!-- Inner angled-tip W -->
+  <path fill="#ffffff" d="M178 218 L208 239 L208 264.5 C208 282 215 291 219 294.5 L256 264.5 L293 294.5 C297 291 304 282 304 264.5 L304 239 L334 218 L334 266 C334 301 314 323 291 332.5 L256 304.5 L221 332.5 C198 323 178 301 178 266 Z"/>
 </svg>

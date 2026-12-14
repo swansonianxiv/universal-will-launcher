@@ -1,6 +1,7 @@
-use crate::models::{AppStateData, ModItem, ModProfile, ProfileModState};
+use crate::models::{AppSettings, AppStateData, ModItem, ModProfile, ProfileModState};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -55,8 +56,21 @@ pub fn mods_root_dir() -> PathBuf {
     dir
 }
 
-pub fn game_mods_dir(game_id: &str) -> PathBuf {
-    let dir = mods_root_dir().join(game_id);
+pub fn resolve_mods_root_dir(settings: &AppSettings) -> PathBuf {
+    if let Some(ref custom) = settings.custom_mods_dir {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            let dir = PathBuf::from(trimmed);
+            if fs::create_dir_all(&dir).is_ok() {
+                return dir;
+            }
+        }
+    }
+    mods_root_dir()
+}
+
+pub fn resolve_game_mods_dir(settings: &AppSettings, game_id: &str) -> PathBuf {
+    let dir = resolve_mods_root_dir(settings).join(game_id);
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -209,6 +223,25 @@ pub fn normalize_game_mod_priorities(state: &mut AppStateData, game_id: &str) {
     }
 }
 
+/// Remove deleted mod IDs from all profiles (active and inactive) for `game_id`.
+pub fn prune_deleted_mods_from_profiles(
+    state: &mut AppStateData,
+    game_id: &str,
+    removed_ids: &HashSet<String>,
+) {
+    if removed_ids.is_empty() {
+        return;
+    }
+    let now = Utc::now().to_rfc3339();
+    for profile in state.profiles.iter_mut().filter(|p| p.game_id == game_id) {
+        let before = profile.mods.len();
+        profile.mods.retain(|ms| !removed_ids.contains(&ms.mod_id));
+        if profile.mods.len() != before {
+            profile.updated_at = now.clone();
+        }
+    }
+}
+
 /// Apply a profile's saved mod enabled/priority/pak state to the current mod list.
 pub fn apply_profile_to_mods(state: &mut AppStateData, game_id: &str, profile_id: &str) -> Result<(), String> {
     let profile = state
@@ -249,6 +282,8 @@ pub struct ShareableModRef {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gb_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
     pub priority: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_paks: Vec<String>,
@@ -336,6 +371,7 @@ pub fn encode_profile_share_code(
             Some(ShareableModRef {
                 name: m.name.clone(),
                 gb_id: m.gamebanana_mod_id,
+                model_type: m.gamebanana_model_type.clone(),
                 priority: ms.priority,
                 disabled_paks: ms.disabled_paks.clone(),
             })
@@ -420,6 +456,7 @@ mod tests {
             homepage_url: None,
             gamebanana_mod_id: Some(543210),
             gamebanana_model_type: Some("Mod".into()),
+            gamebanana_date_updated: None,
             installed_at: "2026-01-01T00:00:00Z".into(),
             updated_at: None,
             size_bytes: 123,
@@ -438,6 +475,7 @@ mod tests {
         assert_eq!(decoded.game_id, "ggst");
         assert_eq!(decoded.mods.len(), 1);
         assert_eq!(decoded.mods[0].gb_id, Some(543210));
+        assert_eq!(decoded.mods[0].model_type.as_deref(), Some("Mod"));
         assert_eq!(decoded.mods[0].disabled_paks, vec!["alt.pak"]);
     }
 
@@ -463,6 +501,7 @@ mod tests {
                 homepage_url: None,
                 gamebanana_mod_id: None,
                 gamebanana_model_type: None,
+                gamebanana_date_updated: None,
                 installed_at: "2026-01-01T00:00:00Z".into(),
                 updated_at: None,
                 size_bytes: 0,
@@ -477,5 +516,101 @@ mod tests {
         normalize_game_mod_priorities(&mut state, "ggst");
         let priorities: Vec<usize> = state.mods.iter().map(|m| m.priority).collect();
         assert_eq!(priorities, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn prune_deleted_mods_from_profiles_drops_ids_from_inactive_profiles() {
+        let mut state = AppStateData::default();
+        state
+            .settings
+            .active_profiles
+            .insert("ggst".into(), "p-active".into());
+        state.profiles.push(ModProfile {
+            id: "p-active".into(),
+            game_id: "ggst".into(),
+            name: "Active".into(),
+            description: String::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            mods: vec![
+                ProfileModState {
+                    mod_id: "m1".into(),
+                    enabled: true,
+                    priority: 0,
+                    disabled_paks: vec![],
+                },
+                ProfileModState {
+                    mod_id: "m2".into(),
+                    enabled: true,
+                    priority: 1,
+                    disabled_paks: vec![],
+                },
+            ],
+        });
+        state.profiles.push(ModProfile {
+            id: "p-inactive".into(),
+            game_id: "ggst".into(),
+            name: "Inactive".into(),
+            description: String::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            mods: vec![
+                ProfileModState {
+                    mod_id: "m1".into(),
+                    enabled: true,
+                    priority: 0,
+                    disabled_paks: vec![],
+                },
+                ProfileModState {
+                    mod_id: "m2".into(),
+                    enabled: false,
+                    priority: 1,
+                    disabled_paks: vec![],
+                },
+            ],
+        });
+        state.profiles.push(ModProfile {
+            id: "p-other-game".into(),
+            game_id: "dbfz".into(),
+            name: "DBFZ".into(),
+            description: String::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            mods: vec![ProfileModState {
+                mod_id: "m1".into(),
+                enabled: true,
+                priority: 0,
+                disabled_paks: vec![],
+            }],
+        });
+
+        let removed = HashSet::from(["m1".to_string()]);
+        prune_deleted_mods_from_profiles(&mut state, "ggst", &removed);
+
+        assert_eq!(state.profiles[0].mods.len(), 1);
+        assert_eq!(state.profiles[0].mods[0].mod_id, "m2");
+        assert_eq!(state.profiles[1].mods.len(), 1);
+        assert_eq!(state.profiles[1].mods[0].mod_id, "m2");
+        assert_eq!(state.profiles[2].mods.len(), 1);
+        assert_eq!(state.profiles[2].mods[0].mod_id, "m1");
+    }
+
+    #[test]
+    fn resolve_mods_root_dir_uses_custom_dir_and_falls_back_when_empty() {
+        let tmp = std::env::temp_dir().join(format!("unverum-modsroot-{}", uuid::Uuid::new_v4()));
+        let custom = tmp.join("custom_mods");
+
+        let mut settings = AppSettings::default();
+        assert_eq!(resolve_mods_root_dir(&settings), mods_root_dir());
+
+        settings.custom_mods_dir = Some("   ".into());
+        assert_eq!(resolve_mods_root_dir(&settings), mods_root_dir());
+
+        settings.custom_mods_dir = Some(format!("  {}  ", custom.display()));
+        let resolved = resolve_mods_root_dir(&settings);
+        assert_eq!(resolved, custom);
+        assert!(resolved.is_dir());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

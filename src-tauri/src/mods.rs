@@ -1,16 +1,15 @@
-use crate::launcher::{clean_external_command, find_in_path};
+use crate::launcher::{clean_external_command, find_bundled_or_path};
 use crate::models::{
     DeployMode, DeployResult, InstalledGame, ModConflict, ModItem, PakFileEntry,
 };
-use crate::storage::game_mods_dir;
 use chrono::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use walkdir::WalkDir;
 
 /// Find a companion file (e.g. `.sig`, `.utoc`, `.ucas`) with the same stem,
@@ -61,6 +60,8 @@ pub struct UnverumModJson {
     pub version: Option<String>,
     pub gamebanana_mod_id: Option<u64>,
     pub gamebanana_model_type: Option<String>,
+    #[serde(default)]
+    pub gamebanana_date_updated: Option<u64>,
 }
 
 pub fn split_category_parts(
@@ -108,8 +109,7 @@ pub fn sanitize_folder_name(name: &str) -> String {
     }
 }
 
-pub fn unique_mod_destination(game_id: &str, preferred_name: &str) -> (String, PathBuf) {
-    let base_dir = game_mods_dir(game_id);
+pub fn unique_mod_destination_in(base_dir: &Path, preferred_name: &str) -> (String, PathBuf) {
     let base_name = sanitize_folder_name(preferred_name);
     let mut candidate_name = base_name.clone();
     let mut candidate_path = base_dir.join(&candidate_name);
@@ -122,17 +122,57 @@ pub fn unique_mod_destination(game_id: &str, preferred_name: &str) -> (String, P
     (candidate_name, candidate_path)
 }
 
-/// Extract an archive (.zip, .7z, .rar) or import a raw .pak file / directory into `dest_dir`.
-pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed creating mod destination directory: {}", e))?;
+fn is_archive_path(path: &Path) -> bool {
+    let fname_lower = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    fname_lower.ends_with(".zip")
+        || fname_lower.ends_with(".7z")
+        || fname_lower.ends_with(".rar")
+        || fname_lower.ends_with(".tar.gz")
+        || fname_lower.ends_with(".tgz")
+        || fname_lower.ends_with(".tar.xz")
+        || fname_lower.ends_with(".tar.zst")
+        || fname_lower.ends_with(".tar.bz2")
+        || fname_lower.ends_with(".tar")
+}
 
-    if source.is_dir() {
-        copy_dir_recursive(source, dest_dir)?;
-        return Ok(());
+fn has_recognizable_mod_files(dir: &Path) -> bool {
+    for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+        if entry.file_type().is_dir() {
+            let dname = entry.file_name().to_string_lossy().to_lowercase();
+            if dname.ends_with("ue4ss") || dname.ends_with("logicmods") {
+                return true;
+            }
+            continue;
+        }
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            ext.as_str(),
+            "pak" | "uplugin" | "usm" | "mp4" | "bmp" | "awb" | "dll" | "asi"
+        ) {
+            return true;
+        }
+        if ext == "json" && !entry.file_name().to_string_lossy().eq_ignore_ascii_case("mod.json") {
+            if let Ok(text) = fs::read_to_string(entry.path()) {
+                if text.contains("ZeroSparkVersion") || text.contains("presetName") {
+                    return true;
+                }
+            }
+        }
     }
+    false
+}
 
-    let fname_lower = source
+/// Extract a supported archive (.zip, .7z, .rar, .tar.*) safely into `dest_dir` without mod-content validation.
+pub fn extract_archive_raw(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let fname_lower = archive_path
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
@@ -143,7 +183,69 @@ pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), St
         || fname_lower.ends_with(".tar.bz2")
         || fname_lower.ends_with(".tar")
     {
-        return extract_with_tar(source, dest_dir);
+        return extract_with_tar(archive_path, dest_dir);
+    }
+    let ext = archive_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "zip" => extract_safely_via_staging(dest_dir, |stage| extract_zip(archive_path, stage)),
+        "7z" => extract_with_7z(archive_path, dest_dir),
+        "rar" => extract_rar(archive_path, dest_dir),
+        _ => Err(format!(
+            "Unsupported archive format '.{}'. Supported formats: .zip, .7z, .rar, .tar.*",
+            ext
+        )),
+    }
+}
+
+fn extract_archive_with_unwrap(archive_path: &Path, dest_dir: &Path, depth: u8) -> Result<(), String> {
+    extract_archive_raw(archive_path, dest_dir)?;
+    if has_recognizable_mod_files(dest_dir) {
+        return Ok(());
+    }
+    if depth == 0 {
+        let inner_archives: Vec<PathBuf> = WalkDir::new(dest_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file() && is_archive_path(e.path()))
+            .map(|e| e.into_path())
+            .collect();
+        if inner_archives.len() == 1 {
+            let inner = &inner_archives[0];
+            let inner_name = inner
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "inner.zip".into());
+            let tmp_inner = dest_dir
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(format!(".uwl-inner-{}-{}", &uuid::Uuid::new_v4().to_string()[..8], inner_name));
+            fs::rename(inner, &tmp_inner)
+                .or_else(|_| fs::copy(inner, &tmp_inner).map(|_| ()))
+                .map_err(|e| format!("Failed staging nested archive: {}", e))?;
+            let res = extract_archive_with_unwrap(&tmp_inner, dest_dir, depth + 1);
+            let _ = fs::remove_file(&tmp_inner);
+            return res;
+        }
+    }
+    Err("Archive contains no recognizable UE mod files (.pak, UE4SS, LogicMods, SZModLib, media, or DLL/ASI).".to_string())
+}
+
+/// Extract an archive (.zip, .7z, .rar) or import a raw .pak file / directory into `dest_dir`.
+pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed creating mod destination directory: {}", e))?;
+
+    if source.is_dir() {
+        copy_dir_recursive(source, dest_dir)?;
+        return Ok(());
+    }
+
+    if is_archive_path(source) {
+        return extract_archive_with_unwrap(source, dest_dir, 0);
     }
 
     let ext = source
@@ -153,9 +255,6 @@ pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), St
         .unwrap_or_default();
 
     match ext.as_str() {
-        "zip" => extract_zip(source, dest_dir),
-        "7z" => extract_with_7z(source, dest_dir),
-        "rar" => extract_rar(source, dest_dir),
         "pak" | "utoc" | "ucas" | "sig" => {
             // Copy the file plus any companion pak/utoc/ucas/sig with the same stem (case-insensitive)
             for companion_ext in ["pak", "utoc", "ucas", "sig"] {
@@ -263,8 +362,8 @@ where
 }
 
 fn extract_with_tar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let bin = find_in_path("bsdtar")
-        .or_else(|| find_in_path("tar"))
+    let bin = find_bundled_or_path("bsdtar")
+        .or_else(|| find_bundled_or_path("tar"))
         .ok_or_else(|| "Neither `bsdtar` nor `tar` was found on PATH.".to_string())?;
     extract_safely_via_staging(dest_dir, |stage| {
         let output = clean_external_command(&bin)
@@ -286,7 +385,7 @@ fn extract_with_tar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> 
 
 fn find_7z_binary() -> Option<PathBuf> {
     for bin in ["7z", "7zz", "7za"] {
-        if let Some(path) = find_in_path(bin) {
+        if let Some(path) = find_bundled_or_path(bin) {
             return Some(path);
         }
     }
@@ -312,7 +411,7 @@ fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
             Ok(())
         });
     }
-    if find_in_path("bsdtar").is_some() {
+    if find_bundled_or_path("bsdtar").is_some() {
         return extract_with_tar(archive_path, dest_dir);
     }
     Err("7-Zip (7z / 7zz / 7za) or bsdtar was not found on PATH. Install `7zip` or `libarchive` to extract .7z archives.".to_string())
@@ -321,7 +420,7 @@ fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
 fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let mut last_err: Option<String> = None;
 
-    if let Some(unrar_bin) = find_in_path("unrar") {
+    if let Some(unrar_bin) = find_bundled_or_path("unrar") {
         let res = extract_safely_via_staging(dest_dir, |stage| {
             // `unrar x` requires a trailing slash on the destination directory path.
             let stage_with_slash = format!("{}/", stage.to_string_lossy().trim_end_matches('/'));
@@ -355,7 +454,7 @@ fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
             Err(e) => last_err = Some(e),
         }
     }
-    if find_in_path("bsdtar").is_some() {
+    if find_bundled_or_path("bsdtar").is_some() {
         match extract_with_tar(archive_path, dest_dir) {
             Ok(()) => return Ok(()),
             Err(e) if e.starts_with("Archive rejected:") => return Err(e),
@@ -413,6 +512,20 @@ pub fn inspect_mod_folder(
     let mut has_sz_modlib = false;
     let mut has_asset_replacements = false;
 
+    let sz_plugin_dirs: Vec<PathBuf> = WalkDir::new(folder_path)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_type().is_file()
+                && e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext.eq_ignore_ascii_case("uplugin"))
+                    .unwrap_or(false)
+        })
+        .filter_map(|e| e.path().parent().map(Path::to_path_buf))
+        .collect();
+
     for entry in WalkDir::new(folder_path).into_iter().filter_map(|e| e.ok()) {
         let path = entry.path();
         if entry.file_type().is_dir() {
@@ -437,6 +550,9 @@ pub fn inspect_mod_folder(
 
         match ext.as_str() {
             "pak" => {
+                if sz_plugin_dirs.iter().any(|d| path.starts_with(d)) {
+                    continue;
+                }
                 let rel = path
                     .strip_prefix(folder_path)
                     .unwrap_or(path)
@@ -506,6 +622,7 @@ pub fn inspect_mod_folder(
         homepage_url: meta.homepage,
         gamebanana_mod_id: meta.gamebanana_mod_id,
         gamebanana_model_type: meta.gamebanana_model_type,
+        gamebanana_date_updated: meta.gamebanana_date_updated,
         installed_at: Utc::now().to_rfc3339(),
         updated_at: None,
         size_bytes: total_size,
@@ -518,6 +635,222 @@ pub fn inspect_mod_folder(
     }
 }
 
+fn read_u8<R: Read>(r: &mut R) -> Option<u8> {
+    let mut b = [0u8; 1];
+    r.read_exact(&mut b).ok()?;
+    Some(b[0])
+}
+
+fn read_i32<R: Read>(r: &mut R) -> Option<i32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b).ok()?;
+    Some(i32::from_le_bytes(b))
+}
+
+fn read_i64<R: Read>(r: &mut R) -> Option<i64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b).ok()?;
+    Some(i64::from_le_bytes(b))
+}
+
+fn read_fstring<R: Read>(r: &mut R) -> Option<String> {
+    let len = read_i32(r)?;
+    if len == 0 {
+        return Some(String::new());
+    }
+    if len > 0 {
+        let byte_len = usize::try_from(len).ok()?;
+        if byte_len > 65_536 {
+            return None;
+        }
+        let mut buf = vec![0u8; byte_len];
+        r.read_exact(&mut buf).ok()?;
+        while buf.last() == Some(&0) {
+            buf.pop();
+        }
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    } else {
+        let char_count = usize::try_from(len.checked_neg()?).ok()?;
+        if char_count > 32_768 {
+            return None;
+        }
+        let mut raw = vec![0u8; char_count * 2];
+        r.read_exact(&mut raw).ok()?;
+        let mut u16s: Vec<u16> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        while u16s.last() == Some(&0) {
+            u16s.pop();
+        }
+        String::from_utf16(&u16s).ok()
+    }
+}
+
+fn normalize_pak_asset_path(parts: &[&str]) -> Option<String> {
+    let mut joined = String::new();
+    for part in parts {
+        let clean = part.replace('\\', "/");
+        let mut trimmed = clean.trim();
+        while let Some(rest) = trimmed.strip_prefix("../") {
+            trimmed = rest;
+        }
+        let trimmed = trimmed.trim_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push('/');
+        }
+        joined.push_str(&trimmed.to_lowercase());
+    }
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+fn parse_pak_asset_paths(pak_path: &Path, file_len: u64) -> Option<Vec<String>> {
+    if file_len < 44 {
+        return None;
+    }
+    let file = fs::File::open(pak_path).ok()?;
+    let mut r = BufReader::new(file);
+    let tail_len = file_len.min(256) as usize;
+    let mut tail = vec![0u8; tail_len];
+    r.seek(SeekFrom::Start(file_len - tail_len as u64)).ok()?;
+    r.read_exact(&mut tail).ok()?;
+
+    let magic = 0x5A6F12E1u32.to_le_bytes();
+    let mut header: Option<(i32, u64)> = None;
+    for footer_off in [44usize, 45, 172, 173, 204, 205, 221] {
+        if tail_len < footer_off {
+            continue;
+        }
+        let pos = tail_len - footer_off;
+        if tail[pos..pos + 4] != magic {
+            continue;
+        }
+        let version = i32::from_le_bytes(tail[pos + 4..pos + 8].try_into().ok()?);
+        let index_offset = i64::from_le_bytes(tail[pos + 8..pos + 16].try_into().ok()?);
+        let index_size = i64::from_le_bytes(tail[pos + 16..pos + 24].try_into().ok()?);
+        if !(1..=11).contains(&version) || index_offset < 0 || index_size <= 0 {
+            continue;
+        }
+        let magic_offset = file_len - footer_off as u64;
+        let index_end = (index_offset as u64).checked_add(index_size as u64)?;
+        if index_end > magic_offset {
+            continue;
+        }
+        if version >= 4 && magic_offset >= index_end + 17 && pos >= 1 && tail[pos - 1] != 0 {
+            return None;
+        }
+        header = Some((version, index_offset as u64));
+        break;
+    }
+
+    let (version, index_offset) = header?;
+    r.seek(SeekFrom::Start(index_offset)).ok()?;
+    let mount_point = read_fstring(&mut r)?;
+    let num_entries = read_i32(&mut r)?;
+    if !(0..=500_000).contains(&num_entries) {
+        return None;
+    }
+
+    let mut paths = Vec::with_capacity((num_entries as usize).min(4096));
+    if version >= 10 {
+        r.seek(SeekFrom::Current(8)).ok()?; // path_hash_seed
+        if read_u8(&mut r)? != 0 {
+            r.seek(SeekFrom::Current(36)).ok()?; // path_hash_index offset + size + hash
+        }
+        if read_u8(&mut r)? == 0 {
+            return None;
+        }
+        let full_dir_offset = read_i64(&mut r)?;
+        if full_dir_offset < 0 || (full_dir_offset as u64) >= file_len {
+            return None;
+        }
+        r.seek(SeekFrom::Start(full_dir_offset as u64)).ok()?;
+        let dir_count = read_i32(&mut r)?;
+        if !(0..=500_000).contains(&dir_count) {
+            return None;
+        }
+        for _ in 0..dir_count {
+            let dir_name = read_fstring(&mut r)?;
+            let file_count = read_i32(&mut r)?;
+            if !(0..=500_000).contains(&file_count) {
+                return None;
+            }
+            for _ in 0..file_count {
+                let file_name = read_fstring(&mut r)?;
+                let _encoded_offset = read_i32(&mut r)?;
+                if let Some(norm) = normalize_pak_asset_path(&[&mount_point, &dir_name, &file_name])
+                {
+                    paths.push(norm);
+                }
+            }
+        }
+    } else {
+        for _ in 0..num_entries {
+            let filename = read_fstring(&mut r)?;
+            r.seek(SeekFrom::Current(24)).ok()?; // offset + size + uncompressed_size
+            let compression_method = read_i32(&mut r)?;
+            let skip_after = if version == 1 { 28 } else { 20 }; // optional timestamp(8) + hash(20)
+            r.seek(SeekFrom::Current(skip_after)).ok()?;
+            if version >= 3 {
+                if compression_method != 0 {
+                    let block_count = read_i32(&mut r)?;
+                    if !(0..=1_000_000).contains(&block_count) {
+                        return None;
+                    }
+                    r.seek(SeekFrom::Current(i64::from(block_count) * 16)).ok()?;
+                }
+                r.seek(SeekFrom::Current(5)).ok()?; // encrypted(1) + compression_block_size(4)
+            }
+            if let Some(norm) = normalize_pak_asset_path(&[&mount_point, &filename]) {
+                paths.push(norm);
+            }
+        }
+    }
+    Some(paths)
+}
+
+type PakAssetCache = Mutex<HashMap<(PathBuf, u64, u64), Option<Vec<String>>>>;
+
+/// Read normalized internal asset paths from an unencrypted UE4/UE5 `.pak` index, caching by `(path, len, mtime)`.
+pub fn read_pak_asset_paths(pak_path: &Path) -> Option<Vec<String>> {
+    static CACHE: OnceLock<PakAssetCache> = OnceLock::new();
+    let meta = fs::metadata(pak_path).ok()?;
+    let len = meta.len();
+    if len < 44 {
+        return None;
+    }
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = (pak_path.to_path_buf(), len, mtime_secs);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+    let parsed = parse_pak_asset_paths(pak_path, len);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+        guard.insert(key, parsed.clone());
+    }
+    parsed
+}
+
 /// Detect potential asset/pak/plugin conflicts between enabled mods for a game.
 pub fn detect_conflicts(mods: &[ModItem]) -> Vec<ModConflict> {
     let enabled_mods: Vec<&ModItem> = mods.iter().filter(|m| m.enabled).collect();
@@ -525,11 +858,17 @@ pub fn detect_conflicts(mods: &[ModItem]) -> Vec<ModConflict> {
 
     for m in &enabled_mods {
         let mut keys_for_mod: HashSet<String> = HashSet::new();
+        let root = Path::new(&m.folder_path);
         for pak in &m.paks {
             if !pak.enabled {
                 continue;
             }
-            if let Some(fname) = Path::new(&pak.relative_path)
+            let pak_path = root.join(&pak.relative_path);
+            if let Some(assets) = read_pak_asset_paths(&pak_path).filter(|a| !a.is_empty()) {
+                for asset in assets {
+                    keys_for_mod.insert(format!("asset:{}", asset));
+                }
+            } else if let Some(fname) = Path::new(&pak.relative_path)
                 .file_name()
                 .and_then(|n| n.to_str())
             {
@@ -599,7 +938,17 @@ pub fn detect_conflicts(mods: &[ModItem]) -> Vec<ModConflict> {
         .into_iter()
         .map(|((id_a, id_b), (name_a, name_b, mut files))| {
             files.sort();
-            let high = files.iter().any(|f| f.starts_with("uplugin:") || f.starts_with("awb:") || f.starts_with("usm:"));
+            let high = files.iter().any(|f| {
+                f.starts_with("asset:")
+                    || f.starts_with("uplugin:")
+                    || f.starts_with("awb:")
+                    || f.starts_with("usm:")
+            });
+            if files.len() > 50 {
+                let extra = files.len() - 50;
+                files.truncate(50);
+                files.push(format!("... and {} more", extra));
+            }
             ModConflict {
                 mod_a_id: id_a,
                 mod_a_name: name_a,
@@ -972,14 +1321,26 @@ pub fn compute_deploy_fingerprint(
             .iter()
             .filter(|p| p.enabled)
             .map(|p| {
-                let meta = fs::metadata(root.join(&p.relative_path)).ok();
-                let len = meta.as_ref().map(|md| md.len()).unwrap_or(0);
-                let mtime = meta
-                    .and_then(|md| md.modified().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                format!("{}:{}:{}", p.relative_path, len, mtime)
+                let file_stamp = |path: &Path| -> (u64, u128) {
+                    let meta = fs::metadata(path).ok();
+                    let len = meta.as_ref().map(|md| md.len()).unwrap_or(0);
+                    let mtime = meta
+                        .and_then(|md| md.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    (len, mtime)
+                };
+                let pak_path = root.join(&p.relative_path);
+                let (len, mtime) = file_stamp(&pak_path);
+                let mut parts = vec![format!("{}:{}:{}", p.relative_path, len, mtime)];
+                for ext in ["utoc", "ucas", "sig"] {
+                    if let Some(comp) = find_companion_file(&pak_path, ext) {
+                        let (clen, cmtime) = file_stamp(&comp);
+                        parts.push(format!("{}:{}:{}", ext, clen, cmtime));
+                    }
+                }
+                parts.join(";")
             })
             .collect();
         lines.push(format!(
@@ -1163,7 +1524,11 @@ pub fn deploy_mods(
             let new_stem = if stem.ends_with("_9_P") || stem.ends_with("_9_p") {
                 stem.to_string()
             } else {
-                format!("{}_9_P", stem)
+                let base = stem
+                    .strip_suffix("_P")
+                    .or_else(|| stem.strip_suffix("_p"))
+                    .unwrap_or(stem);
+                format!("{}_9_P", base)
             };
 
             let target_parent = match rel_path.parent() {
@@ -1213,6 +1578,12 @@ pub fn deploy_mods(
 
         // 3. Deploy UE4SS and LogicMods directories (skip disk walk for pure-pak mods)
         if m.has_ue4ss || m.has_logic_mods {
+            let disabled_paks: HashSet<PathBuf> = m
+                .paks
+                .iter()
+                .filter(|p| !p.enabled)
+                .map(|p| PathBuf::from(&p.relative_path))
+                .collect();
             for entry in WalkDir::new(mod_root).into_iter().filter_map(|e| e.ok()) {
                 if !entry.file_type().is_dir() {
                     continue;
@@ -1248,12 +1619,68 @@ pub fn deploy_mods(
                         logs.push(format!("Deployed UE4SS files from '{}'", m.name));
                     }
                 } else if dname.ends_with("logicmods") {
+                    let mut enabled_logic_paks: Vec<PathBuf> = Vec::new();
                     for f in WalkDir::new(entry.path()).into_iter().filter_map(|e| e.ok()) {
                         if !f.file_type().is_file() {
                             continue;
                         }
+                        let ext_lower = f
+                            .path()
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.to_lowercase())
+                            .unwrap_or_default();
+                        let is_disabled = if ext_lower == "pak" {
+                            f.path()
+                                .strip_prefix(mod_root)
+                                .map(|r| disabled_paks.contains(r))
+                                .unwrap_or(false)
+                        } else if matches!(ext_lower.as_str(), "sig" | "utoc" | "ucas") {
+                            find_companion_file(f.path(), "pak")
+                                .and_then(|pak_path| {
+                                    pak_path.strip_prefix(mod_root).ok().map(Path::to_path_buf)
+                                })
+                                .map(|r| disabled_paks.contains(&r))
+                                .unwrap_or_else(|| {
+                                    f.path()
+                                        .strip_prefix(mod_root)
+                                        .map(|r| disabled_paks.contains(&r.with_extension("pak")))
+                                        .unwrap_or(false)
+                                })
+                        } else {
+                            false
+                        };
+                        if is_disabled {
+                            continue;
+                        }
+                        if ext_lower == "sig"
+                            && f.path().metadata().map(|md| md.len() == 0).unwrap_or(false)
+                            && game.uses_sig
+                            && default_sig.is_some()
+                        {
+                            continue;
+                        }
                         if let Ok(rel) = f.path().strip_prefix(entry.path()) {
                             place_file(f.path(), &logic_mods_dir.join(rel), mode)?;
+                            if ext_lower == "pak" {
+                                enabled_logic_paks.push(rel.to_path_buf());
+                            }
+                        }
+                    }
+                    if game.uses_sig {
+                        if let Some(ref game_sig) = default_sig {
+                            for rel in enabled_logic_paks {
+                                let dst_pak = logic_mods_dir.join(&rel);
+                                let has_deployed_sig = find_companion_file(&dst_pak, "sig")
+                                    .and_then(|p| p.metadata().ok())
+                                    .map(|md| md.len() > 0)
+                                    .unwrap_or(false);
+                                if !has_deployed_sig {
+                                    let dst_sig = dst_pak.with_extension("sig");
+                                    place_file(game_sig, &dst_sig, &DeployMode::Copy)?;
+                                    copied_sigs += 1;
+                                }
+                            }
                         }
                     }
                     ue4ss_mods += 1;
@@ -1387,6 +1814,13 @@ pub fn deploy_mods(
 
     if !deployed_ue4ss_dirs.is_empty() {
         if let Some(ref target_ue4ss) = ue4ss_mods_dir {
+            for dir in &deployed_ue4ss_dirs {
+                let mod_dir = target_ue4ss.join(dir);
+                let enabled_txt = mod_dir.join("enabled.txt");
+                if mod_dir.is_dir() && !enabled_txt.exists() {
+                    let _ = fs::write(&enabled_txt, "");
+                }
+            }
             update_ue4ss_mods_txt(target_ue4ss, &deployed_ue4ss_dirs, &[]);
             logs.push(format!(
                 "Registered {} UE4SS mod(s) in mods.txt",
@@ -1481,6 +1915,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let res = deploy_mods(&game, &[m1, m2], &DeployMode::Copy).unwrap();
@@ -1492,7 +1930,7 @@ mod tests {
         assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.sig").is_file());
         assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.utoc").is_file());
         assert!(mods_deploy_dir.join("b/ModOne/GokuSkin_9_P.ucas").is_file());
-        assert!(mods_deploy_dir.join("a/ModTwo/GokuSkin_P_9_P.pak").is_file());
+        assert!(mods_deploy_dir.join("a/ModTwo/GokuSkin_9_P.pak").is_file());
 
         clean_deployed_mods(&game).unwrap();
         assert!(!mods_deploy_dir.join("a").exists());
@@ -1564,6 +2002,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let res = deploy_mods(&game, std::slice::from_ref(&item), &DeployMode::Copy).unwrap();
@@ -1578,6 +2020,9 @@ mod tests {
         assert_eq!(fs::read(&deployed_sig).unwrap(), b"VALID_GAME_SIG");
         assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.utoc").is_file());
         assert!(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.ucas").is_file());
+        // Updating companion .utoc must invalidate the deploy fingerprint
+        fs::write(mod_dir.join("SolBadguy.UTOC"), b"UTOC_UPDATED").unwrap();
+        assert!(!is_deploy_up_to_date(&game, std::slice::from_ref(&item), &DeployMode::Copy));
         // Deleting a deployed pak must invalidate the smart deploy cache
         fs::remove_file(mods_deploy_dir.join("a/UpperMod/SolBadguy_9_P.pak")).unwrap();
         assert!(!is_deploy_up_to_date(&game, &[item], &DeployMode::Copy));
@@ -1643,6 +2088,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         deploy_mods(&game, &[item], &DeployMode::Copy).unwrap();
@@ -1709,6 +2158,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let res = deploy_mods(&game, std::slice::from_ref(&item), &DeployMode::Copy).unwrap();
@@ -1786,6 +2239,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         deploy_mods(&game, &[m0, m1, m2], &DeployMode::Copy).unwrap();
@@ -1821,12 +2278,327 @@ mod tests {
         assert!(!tmp.join("escape.txt").exists());
 
         // Corrupt .rar should report an extractor failure (not "not found") whenever any tool exists
-        if find_in_path("unrar").is_some() || find_7z_binary().is_some() || find_in_path("bsdtar").is_some() {
+        if find_bundled_or_path("unrar").is_some()
+            || find_7z_binary().is_some()
+            || find_bundled_or_path("bsdtar").is_some()
+        {
             let bad_rar = tmp.join("corrupt.rar");
             fs::write(&bad_rar, b"not a valid rar file").unwrap();
             let err = extract_or_import_source(&bad_rar, &tmp.join("rar_out")).unwrap_err();
             assert!(!err.contains("was found on PATH"), "unexpected error: {}", err);
         }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn logicmods_skips_disabled_paks_copies_sig_and_excludes_uplugin_paks() {
+        let tmp = std::env::temp_dir().join(format!("unverum-logic-test-{}", uuid::Uuid::new_v4()));
+        let game_dir = tmp.join("Game");
+        let paks_dir = game_dir.join("SparkingZERO/Content/Paks");
+        fs::create_dir_all(&paks_dir).unwrap();
+        fs::write(paks_dir.join("pakchunk0-Windows.sig"), b"BASE_SIG").unwrap();
+
+        let mod_dir = tmp.join("mods/MixedMod");
+        fs::create_dir_all(mod_dir.join("LogicMods")).unwrap();
+        fs::write(mod_dir.join("LogicMods/EnabledLogic.pak"), b"EN_PAK").unwrap();
+        fs::write(mod_dir.join("LogicMods/DisabledLogic.pak"), b"DIS_PAK").unwrap();
+        fs::write(mod_dir.join("LogicMods/DisabledLogic.sig"), b"DIS_SIG").unwrap();
+        fs::write(mod_dir.join("LogicMods/DisabledLogic.utoc"), b"DIS_UTOC").unwrap();
+        fs::write(mod_dir.join("LogicMods/DisabledLogic.ucas"), b"DIS_UCAS").unwrap();
+        fs::create_dir_all(mod_dir.join("MyPlugin/Content/Paks")).unwrap();
+        fs::write(mod_dir.join("MyPlugin/MyPlugin.uplugin"), b"{}").unwrap();
+        fs::write(mod_dir.join("MyPlugin/Content/Paks/Internal.pak"), b"PLUGIN_PAK").unwrap();
+
+        let mut item = inspect_mod_folder("dbsz", "MixedMod", &mod_dir, 0, None, None);
+        assert!(item.has_logic_mods);
+        assert!(item.has_sz_modlib);
+        assert_eq!(item.paks.len(), 2);
+        assert!(item.paks.iter().all(|p| !p.relative_path.contains("Internal.pak")));
+
+        for p in &mut item.paks {
+            if p.relative_path.ends_with("DisabledLogic.pak") {
+                p.enabled = false;
+            }
+        }
+
+        let game = InstalledGame {
+            id: "dbsz".into(),
+            definition_id: Some("dbsz".into()),
+            name: "Sparking! ZERO".into(),
+            short_name: "SZ".into(),
+            engine: "UE5".into(),
+            install_dir: game_dir.to_string_lossy().into(),
+            paks_dir: paks_dir.to_string_lossy().into(),
+            mods_deploy_dir: paks_dir.join("~mods").to_string_lossy().into(),
+            content_dir: game_dir.join("SparkingZERO/Content").to_string_lossy().into(),
+            binaries_dir: None,
+            executable_path: None,
+            steam_app_id: Some("1790600".into()),
+            gamebanana_id: Some(21179),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: true,
+            uses_utoc: true,
+            supports_sz_modlib: true,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
+        };
+
+        let res = deploy_mods(&game, &[item], &DeployMode::Copy).unwrap();
+        assert_eq!(res.copied_sigs, 1);
+        assert!(paks_dir.join("LogicMods/EnabledLogic.pak").is_file());
+        assert_eq!(
+            fs::read(paks_dir.join("LogicMods/EnabledLogic.sig")).unwrap(),
+            b"BASE_SIG"
+        );
+        assert!(!paks_dir.join("LogicMods/DisabledLogic.pak").exists());
+        assert!(!paks_dir.join("LogicMods/DisabledLogic.sig").exists());
+        assert!(!paks_dir.join("LogicMods/DisabledLogic.utoc").exists());
+        assert!(!paks_dir.join("LogicMods/DisabledLogic.ucas").exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn creates_ue4ss_enabled_txt_when_mods_txt_is_absent() {
+        let tmp = std::env::temp_dir().join(format!("unverum-ue4ss-notxt-{}", uuid::Uuid::new_v4()));
+        let game_dir = tmp.join("Game");
+        let paks_dir = game_dir.join("RED/Content/Paks");
+        let bin_dir = game_dir.join("RED/Binaries/Win64");
+        let ue4ss_v3_mods = bin_dir.join("ue4ss/Mods");
+        fs::create_dir_all(&paks_dir).unwrap();
+        fs::create_dir_all(&ue4ss_v3_mods).unwrap();
+
+        let mod_dir = tmp.join("mods/ScriptOnly");
+        fs::create_dir_all(mod_dir.join("ue4ss/Mods/MyLuaMod/Scripts")).unwrap();
+        fs::write(mod_dir.join("ue4ss/Mods/MyLuaMod/Scripts/main.lua"), b"-- lua").unwrap();
+
+        let item = inspect_mod_folder("ggst", "ScriptOnly", &mod_dir, 0, None, None);
+        let game = InstalledGame {
+            id: "ggst".into(),
+            definition_id: Some("ggst".into()),
+            name: "Guilty Gear -Strive-".into(),
+            short_name: "GGST".into(),
+            engine: "UE4".into(),
+            install_dir: game_dir.to_string_lossy().into(),
+            paks_dir: paks_dir.to_string_lossy().into(),
+            mods_deploy_dir: paks_dir.join("~mods").to_string_lossy().into(),
+            content_dir: game_dir.join("RED/Content").to_string_lossy().into(),
+            binaries_dir: Some(bin_dir.to_string_lossy().into()),
+            executable_path: None,
+            steam_app_id: Some("1384160".into()),
+            gamebanana_id: Some(11534),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: false,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: true,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
+        };
+
+        deploy_mods(&game, &[item], &DeployMode::Copy).unwrap();
+        assert!(ue4ss_v3_mods.join("MyLuaMod/Scripts/main.lua").is_file());
+        assert!(ue4ss_v3_mods.join("MyLuaMod/enabled.txt").is_file());
+        assert!(!ue4ss_v3_mods.join("mods.txt").exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn write_fstring(buf: &mut Vec<u8>, s: &str) {
+        let bytes = s.as_bytes();
+        let len = (bytes.len() + 1) as i32;
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(bytes);
+        buf.push(0);
+    }
+
+    fn write_synthetic_pak_v8(path: &Path, mount_point: &str, entries: &[&str]) {
+        let mut buf = vec![0u8; 16]; // dummy payload
+        let index_offset = buf.len() as i64;
+        write_fstring(&mut buf, mount_point);
+        buf.extend_from_slice(&(entries.len() as i32).to_le_bytes());
+        for entry in entries {
+            write_fstring(&mut buf, entry);
+            buf.extend_from_slice(&0i64.to_le_bytes()); // offset
+            buf.extend_from_slice(&4i64.to_le_bytes()); // size
+            buf.extend_from_slice(&4i64.to_le_bytes()); // uncompressed_size
+            buf.extend_from_slice(&0i32.to_le_bytes()); // compression_method = 0
+            buf.extend_from_slice(&[0u8; 20]); // hash
+            buf.push(0); // encrypted
+            buf.extend_from_slice(&0u32.to_le_bytes()); // compression_block_size
+        }
+        let index_size = (buf.len() as i64) - index_offset;
+        buf.extend_from_slice(&[0u8; 17]); // EncryptionKeyGuid(16) + bEncryptedIndex(1) = 0
+        buf.extend_from_slice(&0x5A6F12E1u32.to_le_bytes());
+        buf.extend_from_slice(&8i32.to_le_bytes());
+        buf.extend_from_slice(&index_offset.to_le_bytes());
+        buf.extend_from_slice(&index_size.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 20]); // index hash
+        buf.push(0); // bFrozenIndex
+        buf.extend_from_slice(&[0u8; 160]); // CompressionMethods[5 * 32]
+        fs::write(path, buf).unwrap();
+    }
+
+    fn write_synthetic_pak_v11(path: &Path, mount_point: &str, dirs: &[(&str, &[&str])]) {
+        let mut buf = vec![0u8; 16]; // dummy payload
+        let total_files: usize = dirs.iter().map(|(_, files)| files.len()).sum();
+        let index_offset = buf.len() as i64;
+        write_fstring(&mut buf, mount_point);
+        buf.extend_from_slice(&(total_files as i32).to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // path_hash_seed
+        buf.push(0); // has_path_hash_index = 0
+        buf.push(1); // has_full_directory_index = 1
+        let full_dir_offset_pos = buf.len();
+        buf.extend_from_slice(&0i64.to_le_bytes()); // placeholder full_dir_offset
+        buf.extend_from_slice(&0i64.to_le_bytes()); // full_dir_size
+        buf.extend_from_slice(&[0u8; 20]); // full_dir_hash
+
+        let full_dir_offset = buf.len() as i64;
+        buf[full_dir_offset_pos..full_dir_offset_pos + 8]
+            .copy_from_slice(&full_dir_offset.to_le_bytes());
+        buf.extend_from_slice(&(dirs.len() as i32).to_le_bytes());
+        for (dir_name, files) in dirs {
+            write_fstring(&mut buf, dir_name);
+            buf.extend_from_slice(&(files.len() as i32).to_le_bytes());
+            for f in *files {
+                write_fstring(&mut buf, f);
+                buf.extend_from_slice(&0i32.to_le_bytes()); // encoded offset
+            }
+        }
+        let index_size = (buf.len() as i64) - index_offset;
+        buf.extend_from_slice(&[0u8; 17]); // EncryptionKeyGuid(16) + bEncryptedIndex(1) = 0
+        buf.extend_from_slice(&0x5A6F12E1u32.to_le_bytes());
+        buf.extend_from_slice(&11i32.to_le_bytes());
+        buf.extend_from_slice(&index_offset.to_le_bytes());
+        buf.extend_from_slice(&index_size.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 20]); // index hash
+        buf.extend_from_slice(&[0u8; 160]); // CompressionMethods[5 * 32]
+        fs::write(path, buf).unwrap();
+    }
+
+    #[test]
+    fn detects_real_pak_asset_conflicts_across_differently_named_paks() {
+        let tmp = std::env::temp_dir().join(format!("unverum-pakidx-test-{}", uuid::Uuid::new_v4()));
+        let mod_a_dir = tmp.join("ModA");
+        let mod_b_dir = tmp.join("ModB");
+        let mod_c_dir = tmp.join("ModC");
+        fs::create_dir_all(&mod_a_dir).unwrap();
+        fs::create_dir_all(&mod_b_dir).unwrap();
+        fs::create_dir_all(&mod_c_dir).unwrap();
+
+        let pak_a = mod_a_dir.join("AlphaSkin.pak");
+        let pak_b = mod_b_dir.join("CompletelyDifferentName.pak");
+        let pak_c = mod_c_dir.join("DisjointSound.pak");
+
+        write_synthetic_pak_v11(
+            &pak_a,
+            "../../../",
+            &[("RED/Content/Chara/Sol/", &["Mesh.uasset", "Tex.uexp"])],
+        );
+        write_synthetic_pak_v8(
+            &pak_b,
+            "../../../RED/Content/",
+            &["Chara/Sol/Mesh.uasset"],
+        );
+        write_synthetic_pak_v11(
+            &pak_c,
+            "../../../",
+            &[("RED/Content/Audio/", &["Voice.uasset"])],
+        );
+
+        assert_eq!(
+            read_pak_asset_paths(&pak_a).unwrap(),
+            vec![
+                "red/content/chara/sol/mesh.uasset",
+                "red/content/chara/sol/tex.uexp"
+            ]
+        );
+        assert_eq!(
+            read_pak_asset_paths(&pak_b).unwrap(),
+            vec!["red/content/chara/sol/mesh.uasset"]
+        );
+
+        let m_a = inspect_mod_folder("ggst", "ModA", &mod_a_dir, 0, Some("Mod A".into()), None);
+        let m_b = inspect_mod_folder("ggst", "ModB", &mod_b_dir, 1, Some("Mod B".into()), None);
+        let m_c = inspect_mod_folder("ggst", "ModC", &mod_c_dir, 2, Some("Mod C".into()), None);
+
+        let conflicts = detect_conflicts(&[m_a, m_b, m_c]);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].severity, "high");
+        assert_eq!(
+            conflicts[0].conflicting_files,
+            vec!["asset:red/content/chara/sol/mesh.uasset"]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_or_import_source_unwraps_nested_zip_and_rejects_empty_non_mod_archive() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("unverum-nested-zip-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let inner_zip_path = tmp.join("inner.zip");
+        {
+            let file = fs::File::create(&inner_zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("NestedMod/Skin.pak", opts).unwrap();
+            zw.write_all(b"PAKDATA").unwrap();
+            zw.finish().unwrap();
+        }
+        let inner_bytes = fs::read(&inner_zip_path).unwrap();
+
+        let outer_zip_path = tmp.join("outer.zip");
+        {
+            let file = fs::File::create(&outer_zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("bundle/inner.zip", opts).unwrap();
+            zw.write_all(&inner_bytes).unwrap();
+            zw.finish().unwrap();
+        }
+
+        let out_dir = tmp.join("out_nested");
+        extract_or_import_source(&outer_zip_path, &out_dir).unwrap();
+        assert!(out_dir.join("NestedMod/Skin.pak").is_file());
+        assert!(!out_dir.join("bundle/inner.zip").exists());
+
+        let non_mod_zip = tmp.join("readme_only.zip");
+        {
+            let file = fs::File::create(&non_mod_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("README.txt", opts).unwrap();
+            zw.write_all(b"just text").unwrap();
+            zw.finish().unwrap();
+        }
+        let err = extract_or_import_source(&non_mod_zip, &tmp.join("out_empty")).unwrap_err();
+        assert!(err.contains("no recognizable UE mod files"));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

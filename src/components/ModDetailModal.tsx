@@ -14,37 +14,97 @@ import {
   FileArchive,
   Loader2,
 } from "lucide-react";
-import type { GameBananaFile, GameBananaModSummary } from "../types";
+import type { GameBananaFile, GameBananaModSummary, ModItem } from "../types";
 import { formatBytes, formatCompactNumber, formatRelativeUnix } from "../lib/themes";
 
 interface ModDetailModalProps {
   mod: GameBananaModSummary | null;
+  installedMod?: ModItem | null;
   onClose: () => void;
-  onInstallFile: (mod: GameBananaModSummary, file: GameBananaFile) => Promise<void>;
-  installingFileId: number | null;
+  onInstallFile: (
+    mod: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId?: string,
+  ) => Promise<void>;
+  installingFileIds: Set<number>;
 }
 
-function formatModText(html: string): string {
-  return html
+interface ModLink {
+  url: string;
+  label: string;
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  mdash: "—",
+  ndash: "–",
+  rsquo: "’",
+  lsquo: "‘",
+  rdquo: "”",
+  ldquo: "“",
+  hellip: "…",
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : _;
+    })
+    .replace(/&([a-z]+);/gi, (full, name: string) => {
+      return NAMED_ENTITIES[name.toLowerCase()] ?? full;
+    });
+}
+
+function formatModText(html: string): { text: string; links: ModLink[] } {
+  const links: ModLink[] = [];
+  const seenUrls = new Set<string>();
+
+  const withLinks = html.replace(
+    /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi,
+    (_match, q1: string, q2: string, q3: string, innerHtml: string) => {
+      const rawUrl = decodeHtmlEntities((q1 || q2 || q3 || "").trim());
+      const cleanLabel = decodeHtmlEntities(innerHtml.replace(/<[^>]+>/g, "").trim());
+      if (/^https?:\/\//i.test(rawUrl) && !seenUrls.has(rawUrl)) {
+        seenUrls.add(rawUrl);
+        links.push({ url: rawUrl, label: cleanLabel || rawUrl });
+      }
+      return cleanLabel || rawUrl;
+    },
+  );
+
+  const stripped = withLinks
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|li|h1|h2|h3|h4)>/gi, "\n")
     .replace(/<li>/gi, "• ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, "");
+
+  const text = decodeHtmlEntities(stripped)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+
+  return { text, links };
 }
 
 export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   mod,
+  installedMod = null,
   onClose,
   onInstallFile,
-  installingFileId,
+  installingFileIds,
 }) => {
   const [imgIdx, setImgIdx] = useState(0);
   const [imgLoading, setImgLoading] = useState(false);
@@ -115,10 +175,14 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
 
   if (!mod) return null;
 
-  const fullText = mod.textHtml ? formatModText(mod.textHtml) : "";
-  const shortDesc = mod.description?.trim() || "";
+  const parsedDesc = mod.textHtml ? formatModText(mod.textHtml) : { text: "", links: [] };
+  const fullText = parsedDesc.text;
+  const referencedLinks = parsedDesc.links;
+  const shortDesc = mod.description ? decodeHtmlEntities(mod.description.trim()) : "";
   const showShortAndFull =
     Boolean(shortDesc) && Boolean(fullText) && !fullText.includes(shortDesc);
+  const hasUpdate =
+    installedMod !== null && mod.dateUpdated > (installedMod.gamebananaDateUpdated ?? 0);
 
   return createPortal(
     <div
@@ -143,6 +207,17 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
               <span className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                 {mod.category}
               </span>
+              {installedMod && (
+                <span
+                  className={`px-2 py-0.5 rounded font-medium ${
+                    hasUpdate
+                      ? "bg-[var(--warning)]/20 text-[var(--warning)]"
+                      : "bg-[var(--success)]/15 text-[var(--success)]"
+                  }`}
+                >
+                  {hasUpdate ? "Update available" : "Installed"}
+                </span>
+              )}
               {mod.isNsfw && (
                 <span className="px-2 py-0.5 rounded bg-[var(--danger)]/15 text-[var(--danger)] font-medium">
                   NSFW
@@ -260,7 +335,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
           )}
 
           {/* Description */}
-          {(shortDesc || fullText) && (
+          {(shortDesc || fullText || referencedLinks.length > 0) && (
             <div>
               <h3 className="text-xs font-medium text-[var(--text-muted)] mb-2">
                 Description
@@ -269,7 +344,28 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                 {showShortAndFull && (
                   <p className="text-[var(--text-secondary)]">{shortDesc}</p>
                 )}
-                <div>{fullText || shortDesc}</div>
+                {(fullText || shortDesc) && <div>{fullText || shortDesc}</div>}
+                {referencedLinks.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                    <div className="text-xs font-medium text-[var(--text-muted)]">
+                      Referenced links
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {referencedLinks.map((link) => (
+                        <button
+                          key={link.url}
+                          type="button"
+                          title={link.url}
+                          onClick={() => openUrl(link.url)}
+                          className="h-7 px-2.5 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-1.5 text-xs text-[var(--accent-text)] hover:underline max-w-full cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                          <span className="truncate">{link.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -286,7 +382,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
             ) : (
               <div className="space-y-2">
                 {mod.files.map((file) => {
-                  const busy = installingFileId === file.id;
+                  const busy = installingFileIds.has(file.id);
                   return (
                     <div
                       key={file.id}
@@ -315,8 +411,8 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                       </div>
 
                       <button
-                        disabled={installingFileId !== null}
-                        onClick={() => onInstallFile(mod, file)}
+                        disabled={busy}
+                        onClick={() => onInstallFile(mod, file, installedMod?.id)}
                         className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white shrink-0 disabled:opacity-50 transition-[background-color,transform] duration-150 cursor-pointer"
                       >
                         {busy ? (
@@ -324,7 +420,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                         ) : (
                           <Download className="w-4 h-4" strokeWidth={1.5} />
                         )}
-                        <span>{busy ? "Installing" : "Install"}</span>
+                        <span>{busy ? "Installing" : hasUpdate ? "Update" : "Install"}</span>
                       </button>
                     </div>
                   );

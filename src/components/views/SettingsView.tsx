@@ -23,6 +23,7 @@ import { CustomSelect } from "../CustomSelect";
 interface SettingsViewProps {
   settings: AppSettings;
   activeGame: InstalledGame | null;
+  sameFilesystemForHardlink: boolean;
   detectedSteamRoots: string[];
   protocolStatus: ProtocolStatus | null;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
@@ -35,6 +36,10 @@ interface SettingsViewProps {
     forceModLaunchOptions?: boolean;
     requiredModArgs?: string[];
     requiredDllOverrides?: string[];
+    protonOverride?: string | null;
+    useGamemode?: boolean;
+    useMangohud?: boolean;
+    extraEnv?: string;
   }) => Promise<void>;
   onRescanGames: () => Promise<void>;
   onRegisterProtocol: () => Promise<void>;
@@ -44,6 +49,7 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   activeGame,
+  sameFilesystemForHardlink,
   detectedSteamRoots,
   protocolStatus,
   onUpdateSettings,
@@ -67,6 +73,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [gbIdInput, setGbIdInput] = useState(
     activeGame?.gamebananaId ? String(activeGame.gamebananaId) : "",
   );
+  const [availableProtons, setAvailableProtons] = useState<string[]>([]);
+  const [protonOverride, setProtonOverride] = useState(activeGame?.protonOverride ?? "");
+  const [useGamemode, setUseGamemode] = useState(activeGame?.useGamemode ?? false);
+  const [useMangohud, setUseMangohud] = useState(activeGame?.useMangohud ?? false);
+  const [extraEnv, setExtraEnv] = useState(activeGame?.extraEnv ?? "");
   const [storageDir, setStorageDir] = useState("");
   const [savingGame, setSavingGame] = useState(false);
 
@@ -78,11 +89,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setCustomLaunchCmd(activeGame?.customLaunchCommand ?? "");
     setLaunchArgs(activeGame?.launchArgs ?? "");
     setGbIdInput(activeGame?.gamebananaId ? String(activeGame.gamebananaId) : "");
+    setProtonOverride(activeGame?.protonOverride ?? "");
+    setUseGamemode(activeGame?.useGamemode ?? false);
+    setUseMangohud(activeGame?.useMangohud ?? false);
+    setExtraEnv(activeGame?.extraEnv ?? "");
   }, [activeGame]);
 
   useEffect(() => {
-    api.getModsStorageDir().then(setStorageDir).catch(() => {});
+    api.listAvailableProtons().then(setAvailableProtons).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    api.getModsStorageDir().then(setStorageDir).catch(() => {});
+  }, [settings.customModsDir]);
+
+  const changeModsStorageDir = async () => {
+    const dir = await open({
+      directory: true,
+      multiple: false,
+      title: "Select mod storage directory",
+    });
+    if (typeof dir === "string") {
+      await onUpdateSettings({ ...settings, customModsDir: dir });
+    }
+  };
 
   const addScanDir = async () => {
     const dir = await open({
@@ -130,6 +160,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         forceModLaunchOptions: forceModOptions,
         requiredModArgs: reqArgs,
         requiredDllOverrides: reqDlls,
+        protonOverride: protonOverride || null,
+        useGamemode,
+        useMangohud,
+        extraEnv: extraEnv.trim(),
       });
     } finally {
       setSavingGame(false);
@@ -181,6 +215,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             );
           })}
         </div>
+
+        {settings.theme === "materia" && (
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                Mute Materia menu SFX
+              </div>
+              <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                Silence retro hover and confirm sound cues for the Materia theme
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.muteThemeSfx}
+              onChange={(e) =>
+                onUpdateSettings({ ...settings, muteThemeSfx: e.target.checked })
+              }
+              className="accent-[var(--accent-primary)] w-4 h-4 cursor-pointer"
+            />
+          </label>
+        )}
       </section>
 
       {/* Steam & Custom Game Scan Directories */}
@@ -286,6 +341,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <div className="text-xs font-medium text-[var(--text-primary)]">{title}</div>
               <div className="text-xs text-[var(--text-muted)] mt-1 leading-snug">{desc}</div>
+              {mode === "hardlink" && !sameFilesystemForHardlink && (
+                <div className="text-[11px] text-[var(--warning)] mt-1.5 leading-snug">
+                  Active game is on another drive — Hardlink will copy unless mod storage is on the same filesystem
+                </div>
+              )}
             </button>
           ))}
         </div>
@@ -334,7 +394,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="text-xs text-[var(--text-muted)] font-mono truncate">
             {storageDir || "~/.local/share/unverum-linux/mods"}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={changeModsStorageDir}
+              className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+            >
+              Change folder
+            </button>
+            {settings.customModsDir && (
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, customModsDir: null })}
+                className="h-8 px-3 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
             {storageDir && (
               <button
                 onClick={() => onOpenPath(storageDir)}
@@ -463,6 +539,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
                 />
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  Proton version
+                </label>
+                <CustomSelect
+                  fullWidth
+                  value={protonOverride}
+                  onChange={setProtonOverride}
+                  options={[
+                    { value: "", label: "Auto (Steam / newest Proton)" },
+                    ...(protonOverride && !availableProtons.includes(protonOverride)
+                      ? [{ value: protonOverride, label: protonOverride }]
+                      : []),
+                    ...availableProtons.map((p) => ({ value: p, label: p })),
+                  ]}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1.5">
+                  Extra environment variables
+                </label>
+                <input
+                  type="text"
+                  value={extraEnv}
+                  onChange={(e) => setExtraEnv(e.target.value)}
+                  placeholder="PROTON_ENABLE_NVAPI=1 DXVK_HUD=fps"
+                  className="w-full h-9 px-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] cursor-pointer h-9">
+                <span className="text-xs text-[var(--text-primary)] truncate">
+                  GameMode (<code className="font-mono">gamemoderun</code>)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={useGamemode}
+                  onChange={(e) => setUseGamemode(e.target.checked)}
+                  className="accent-[var(--accent-primary)] w-4 h-4 cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] cursor-pointer h-9">
+                <span className="text-xs text-[var(--text-primary)] truncate">
+                  MangoHud (<code className="font-mono">mangohud</code>)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={useMangohud}
+                  onChange={(e) => setUseMangohud(e.target.checked)}
+                  className="accent-[var(--accent-primary)] w-4 h-4 cursor-pointer shrink-0"
+                />
+              </label>
             </div>
 
             <div className="flex justify-end pt-1">

@@ -117,10 +117,10 @@ function syncMateriaAudio(active: boolean) {
   }
 }
 
-export function applyTheme(themeId: string) {
+export function applyTheme(themeId: string, muteSfx = false) {
   const valid = THEMES.some((t) => t.id === themeId) ? themeId : "slate-cobalt";
   document.documentElement.setAttribute("data-theme", valid);
-  syncMateriaAudio(valid === "materia");
+  syncMateriaAudio(valid === "materia" && !muteSfx);
 }
 
 export function formatBytes(bytes: number): string {

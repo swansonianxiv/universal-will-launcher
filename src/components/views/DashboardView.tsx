@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   FolderOpen,
   RefreshCw,
@@ -7,6 +8,12 @@ import {
   Store,
   Plus,
   Gamepad2,
+  ChevronDown,
+  ChevronRight,
+  Terminal,
+  Loader2,
+  ExternalLink,
+  Upload,
 } from "lucide-react";
 import type {
   GameHealthStatus,
@@ -17,6 +24,7 @@ import type {
   ModProfile,
   NavTab,
 } from "../../types";
+import { api } from "../../lib/tauri";
 import { formatBytes, formatSlotIndex } from "../../lib/themes";
 import { CustomSelect } from "../CustomSelect";
 
@@ -27,11 +35,14 @@ interface DashboardViewProps {
   conflicts: ModConflict[];
   profiles: ModProfile[];
   activeProfileId: string | null;
+  lastDeployLogs: string[];
   onOpenGameSelector: () => void;
   onOpenPath: (path: string) => void;
   onRescan: () => void;
   onPrepareDbfzEac: () => Promise<void>;
   onSyncSteamLaunchOptions: () => Promise<void>;
+  onFixPaksModsCasing: () => Promise<void>;
+  onInstallUe4ssArchive: () => Promise<void>;
   onChangeLaunchMode: (mode: LaunchMode) => Promise<void>;
   onNavigate: (tab: NavTab) => void;
   onImportMod: () => void;
@@ -44,11 +55,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   conflicts,
   profiles,
   activeProfileId,
+  lastDeployLogs,
   onOpenGameSelector,
   onOpenPath,
   onRescan,
   onPrepareDbfzEac,
   onSyncSteamLaunchOptions,
+  onFixPaksModsCasing,
+  onInstallUe4ssArchive,
   onChangeLaunchMode,
   onNavigate,
   onImportMod,
@@ -56,6 +70,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [copiedOpts, setCopiedOpts] = useState(false);
   const [patchingEac, setPatchingEac] = useState(false);
   const [syncingSteam, setSyncingSteam] = useState(false);
+  const [fixingCasing, setFixingCasing] = useState(false);
+  const [installingUe4ss, setInstallingUe4ss] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [launchLog, setLaunchLog] = useState<string | null>(null);
+  const [loadingLog, setLoadingLog] = useState(false);
+  const [copiedDiag, setCopiedDiag] = useState(false);
 
   if (!activeGame) {
     return (
@@ -123,6 +143,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       await onSyncSteamLaunchOptions();
     } finally {
       setSyncingSteam(false);
+    }
+  };
+
+  const handleLoadLaunchLog = async () => {
+    setLoadingLog(true);
+    try {
+      const text = await api.getLastLaunchLog();
+      setLaunchLog(text);
+    } catch (e) {
+      setLaunchLog(`Failed loading launch log: ${String(e)}`);
+    } finally {
+      setLoadingLog(false);
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    let currentLaunchLog = launchLog;
+    if (currentLaunchLog === null) {
+      try {
+        currentLaunchLog = await api.getLastLaunchLog();
+        setLaunchLog(currentLaunchLog);
+      } catch {
+        currentLaunchLog = "";
+      }
+    }
+    const sections = [
+      `Game: ${activeGame.name} (${activeGame.engine})`,
+      `Install dir: ${activeGame.installDir}`,
+      `Mods dir: ${activeGame.modsDeployDir}`,
+      `Launch mode: ${activeGame.launchMode}`,
+      `Deploy up to date: ${health ? String(health.deployUpToDate) : "unknown"}`,
+      `Command preview: ${plan?.commandPreview ?? "n/a"}`,
+      `Warnings:\n${health && health.warnings.length > 0 ? health.warnings.join("\n") : "(none)"}`,
+      `Last deploy logs:\n${lastDeployLogs.length > 0 ? lastDeployLogs.join("\n") : "(none)"}`,
+      `Last Proton launch log:\n${currentLaunchLog || "(none)"}`,
+    ];
+    try {
+      await navigator.clipboard.writeText(sections.join("\n\n"));
+      setCopiedDiag(true);
+      setTimeout(() => setCopiedDiag(false), 2000);
+    } catch {
+      // ignore
     }
   };
 
@@ -383,6 +445,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
+          {(activeGame.supportsUe4ss || activeGame.usesUtoc) && (
+            <div className="p-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 flex-wrap">
+              <div className="text-xs text-[var(--text-secondary)]">
+                UE4SS / ASI loader tools for{" "}
+                <span className="font-mono text-[var(--text-primary)]">Binaries/Win64</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={installingUe4ss}
+                  onClick={async () => {
+                    setInstallingUe4ss(true);
+                    try {
+                      await onInstallUe4ssArchive();
+                    } finally {
+                      setInstallingUe4ss(false);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer disabled:opacity-50"
+                >
+                  {installingUe4ss ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
+                  )}
+                  <span>{installingUe4ss ? "Installing" : "Install UE4SS / ASI zip"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openUrl("https://github.com/UE4SS-RE/RE-UE4SS/releases")}
+                  className="h-8 px-3 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
+                  <span>Get UE4SS</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeGame.definitionId === "dbfz" && !health?.dbfzEacBypassReady && (
             <div className="p-3 rounded-lg bg-[var(--bg-base)] border border-[var(--warning)]/30 flex items-center justify-between gap-3">
               <div className="text-xs text-[var(--text-secondary)]">
@@ -401,9 +502,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
 
-          {health && health.warnings.length > 0 && (
+          {((health && health.warnings.length > 0) || health?.hasCaseConflictModsDir) && (
             <div className="space-y-2">
-              {health.warnings.map((w, i) => (
+              {health?.hasCaseConflictModsDir && (
+                <div className="flex items-center justify-between gap-3 text-xs text-[var(--warning)] bg-[var(--bg-base)] border border-[var(--warning)]/30 px-3 py-2.5 rounded-lg">
+                  <span className="flex items-center gap-2.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)] shrink-0" />
+                    <span>
+                      Case-conflicting mods folder detected in <code className="font-mono">Content/Paks</code> (expected <code className="font-mono">~mods</code>)
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={fixingCasing}
+                    onClick={async () => {
+                      setFixingCasing(true);
+                      try {
+                        await onFixPaksModsCasing();
+                      } finally {
+                        setFixingCasing(false);
+                      }
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] shrink-0 transition-colors duration-150 cursor-pointer disabled:opacity-50"
+                  >
+                    {fixingCasing ? "Fixing" : "Fix ~mods casing"}
+                  </button>
+                </div>
+              )}
+              {health?.warnings.map((w, i) => (
                 <div
                   key={i}
                   className="flex items-start gap-2.5 text-xs text-[var(--warning)] bg-[var(--bg-base)] border border-[var(--warning)]/25 px-3 py-2.5 rounded-lg"
@@ -482,6 +608,79 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span>Browse GameBanana</span>
           </button>
         </div>
+      </div>
+
+      {/* Collapsible Diagnostics & Logs */}
+      <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+        <div className="px-5 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowDiagnostics((v) => !v)}
+            className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)] cursor-pointer"
+          >
+            <Terminal className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            <span>Diagnostics &amp; logs</span>
+            {showDiagnostics ? (
+              <ChevronDown className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            )}
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingLog}
+              onClick={async () => {
+                setShowDiagnostics(true);
+                await handleLoadLaunchLog();
+              }}
+              className="h-8 px-3 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors duration-150 cursor-pointer"
+            >
+              {loadingLog && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+              )}
+              <span>Load Proton launch log</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyDiagnostics}
+              className="h-8 px-3 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+            >
+              {copiedDiag ? (
+                <Check className="w-3.5 h-3.5 text-[var(--success)]" strokeWidth={1.5} />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
+              )}
+              <span>{copiedDiag ? "Copied" : "Copy diagnostics"}</span>
+            </button>
+          </div>
+        </div>
+
+        {showDiagnostics && (
+          <div className="px-5 pb-5 pt-4 border-t border-[var(--border-subtle)] grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-[var(--text-secondary)]">
+                Last build logs ({lastDeployLogs.length})
+              </div>
+              <pre className="p-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] max-h-56 overflow-y-auto whitespace-pre-wrap break-all leading-relaxed">
+                {lastDeployLogs.length > 0
+                  ? lastDeployLogs.join("\n")
+                  : "Run Build to record deploy logs for this session."}
+              </pre>
+            </div>
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-[var(--text-secondary)]">
+                Last Proton launch log
+              </div>
+              <pre className="p-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] max-h-56 overflow-y-auto whitespace-pre-wrap break-all leading-relaxed">
+                {launchLog === null
+                  ? 'Click "Load Proton launch log" to inspect the latest Proton output.'
+                  : launchLog || "No Proton launch log recorded yet."}
+              </pre>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

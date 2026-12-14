@@ -19,11 +19,14 @@ import type {
   GameBananaModSummary,
   GameDefinition,
   GameHealthStatus,
+  ImportedProfileResult,
   InstalledGame,
   LaunchMode,
+  MissingSharedMod,
   ModConflict,
   ModItem,
   ModProfile,
+  ModUpdateInfo,
   NavTab,
   ProtocolStatus,
   ToastMessage,
@@ -50,6 +53,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoRegisterProtocol: true,
   selectedGameId: null,
   activeProfiles: {},
+  customModsDir: null,
+  muteThemeSfx: false,
 };
 
 interface ToastHostHandle {
@@ -113,7 +118,7 @@ const ToastHost = forwardRef<ToastHostHandle>(function ToastHost(_props, ref) {
 
 export function App() {
   const [booting, setBooting] = useState(true);
-  const [appVersion, setAppVersion] = useState("0.1.4");
+  const [appVersion, setAppVersion] = useState("");
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [catalog, setCatalog] = useState<GameDefinition[]>([]);
   const [games, setGames] = useState<InstalledGame[]>([]);
@@ -129,10 +134,23 @@ export function App() {
   const toastHostRef = useRef<ToastHostHandle>(null);
 
   const [gameSelectorOpen, setGameSelectorOpen] = useState(false);
-  const [deepLinkModal, setDeepLinkModal] = useState<DeepLinkResolved | null>(null);
+  const [deepLinkQueue, setDeepLinkQueue] = useState<DeepLinkResolved[]>([]);
+  const deepLinkModal = deepLinkQueue[0] ?? null;
   const [isDeploying, setIsDeploying] = useState(false);
   const [isLaunching, setIsLaunching] = useState(false);
   const [isDragHover, setIsDragHover] = useState(false);
+  const [lastDeployLogs, setLastDeployLogs] = useState<string[]>([]);
+  const [retryableDownloads, setRetryableDownloads] = useState<
+    Record<
+      string,
+      {
+        gameId: string;
+        modSummary: GameBananaModSummary;
+        file: GameBananaFile;
+        replaceModId?: string;
+      }
+    >
+  >({});
 
   const pushToast = useCallback(
     (title: string, variant: ToastMessage["variant"] = "info", description?: string) => {
@@ -235,7 +253,7 @@ export function App() {
       setSettings(data.settings);
       setProtocolStatus(data.protocolStatus);
       setDetectedSteamRoots(data.detectedSteamRoots);
-      applyTheme(data.settings.theme);
+      applyTheme(data.settings.theme, data.settings.muteThemeSfx);
       for (const uri of data.pendingDeepLinks) {
         void handleIncomingUriRef.current(uri);
       }
@@ -250,15 +268,28 @@ export function App() {
     bootstrap();
   }, [bootstrap]);
 
-  // Refresh heavy game health only when switching active game (not on every mod checkbox toggle)
+  const lastHealthGameIdRef = useRef<string | null>(null);
+
+  // Refresh health immediately on game switch, and debounce 250ms on mod or deploy-mode edits.
   useEffect(() => {
-    if (activeGame) {
-      refreshHealth(activeGame.id);
-    } else {
+    if (!activeGame) {
+      lastHealthGameIdRef.current = null;
+      setLastDeployLogs([]);
       healthReqRef.current++;
       setHealth(null);
+      return;
     }
-  }, [activeGame?.id, refreshHealth]);
+    if (lastHealthGameIdRef.current !== activeGame.id) {
+      lastHealthGameIdRef.current = activeGame.id;
+      setLastDeployLogs([]);
+      refreshHealth(activeGame.id);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      refreshHealth(activeGame.id);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeGame?.id, activeGameMods, settings.deployMode, settings.customModsDir, refreshHealth]);
 
   // Refresh fast conflict check whenever the active game's mod list changes
   useEffect(() => {
@@ -275,7 +306,7 @@ export function App() {
       try {
         pushToast("Resolving 1-click link", "info");
         const resolved = await api.resolveUnverumUri(rawUri);
-        setDeepLinkModal(resolved);
+        setDeepLinkQueue((prev) => [...prev, resolved]);
       } catch (e) {
         pushToast("Invalid 1-click link", "error", String(e));
       }
@@ -364,7 +395,7 @@ export function App() {
 
   const handleUpdateSettings = async (next: AppSettings) => {
     setSettings(next);
-    applyTheme(next.theme);
+    applyTheme(next.theme, next.muteThemeSfx);
     try {
       await api.updateSettings(next);
     } catch (e) {
@@ -435,6 +466,10 @@ export function App() {
     forceModLaunchOptions?: boolean;
     requiredModArgs?: string[];
     requiredDllOverrides?: string[];
+    protonOverride?: string | null;
+    useGamemode?: boolean;
+    useMangohud?: boolean;
+    extraEnv?: string;
   }) => {
     try {
       const updated = await api.updateGameSettings(params);
@@ -555,12 +590,18 @@ export function App() {
 
   const handleDeleteMod = async (modId: string) => {
     if (!activeGame) return;
+    const gameId = activeGame.id;
     try {
       const remainingGameMods = await api.deleteMod(modId);
-      applyModsUpdate(activeGame.id, (prev) => [
-        ...prev.filter((m) => m.gameId !== activeGame.id),
+      applyModsUpdate(gameId, (prev) => [
+        ...prev.filter((m) => m.gameId !== gameId),
         ...remainingGameMods,
       ]);
+      setAllProfiles((prev) =>
+        prev.map((p) =>
+          p.gameId === gameId ? { ...p, mods: p.mods.filter((m) => m.modId !== modId) } : p,
+        ),
+      );
       pushToast("Deleted mod", "info");
     } catch (e) {
       pushToast("Failed deleting mod", "error", String(e));
@@ -586,12 +627,21 @@ export function App() {
 
   const handleBulkDeleteMods = async (modIds: string[]) => {
     if (!activeGame || modIds.length === 0) return;
+    const gameId = activeGame.id;
+    const deletedSet = new Set(modIds);
     try {
-      const remainingGameMods = await api.bulkDeleteMods(activeGame.id, modIds);
-      applyModsUpdate(activeGame.id, (prev) => [
-        ...prev.filter((m) => m.gameId !== activeGame.id),
+      const remainingGameMods = await api.bulkDeleteMods(gameId, modIds);
+      applyModsUpdate(gameId, (prev) => [
+        ...prev.filter((m) => m.gameId !== gameId),
         ...remainingGameMods,
       ]);
+      setAllProfiles((prev) =>
+        prev.map((p) =>
+          p.gameId === gameId
+            ? { ...p, mods: p.mods.filter((m) => !deletedSet.has(m.modId)) }
+            : p,
+        ),
+      );
       pushToast(`Deleted ${modIds.length} mod${modIds.length === 1 ? "" : "s"}`, "info");
     } catch (e) {
       pushToast("Bulk delete failed", "error", String(e));
@@ -603,6 +653,7 @@ export function App() {
     setIsDeploying(true);
     try {
       const res = await api.deployGameMods(activeGame.id);
+      setLastDeployLogs(res.logs);
       await refreshGameDerived(activeGame.id);
       pushToast(
         `Built loadout for ${activeGame.shortName}`,
@@ -722,8 +773,10 @@ export function App() {
     }
   };
 
-  const handleImportProfileCode = async (code: string) => {
-    if (!activeGame) return;
+  const handleImportProfileCode = async (
+    code: string,
+  ): Promise<ImportedProfileResult | undefined> => {
+    if (!activeGame) return undefined;
     try {
       const res = await api.importProfileCode(activeGame.id, code);
       setAllProfiles((prev) => [...prev, res.profile]);
@@ -744,10 +797,77 @@ export function App() {
         res.missingMods.length > 0 ? "warning" : "success",
         `${res.matchedCount} mod${res.matchedCount === 1 ? "" : "s"} matched${missingNote}`,
       );
+      return res;
     } catch (e) {
       pushToast("Invalid share code", "error", String(e));
       throw e;
     }
+  };
+
+  const handleDownloadMissingProfileMods = async (
+    profileId: string,
+    items: MissingSharedMod[],
+  ): Promise<number[]> => {
+    if (!activeGame) return [];
+    const gameId = activeGame.id;
+    const downloadedGbIds: number[] = [];
+    let failedCount = 0;
+
+    for (const item of items) {
+      if (item.gbId === null) continue;
+      const segment =
+        item.modelType === "Sound" ? "sounds" : item.modelType === "Wip" ? "wips" : "mods";
+      try {
+        const resolved = await api.resolveUnverumUri(
+          `https://gamebanana.com/${segment}/${item.gbId}`,
+        );
+        const file = resolved.matchedFile ?? resolved.modSummary.files[0];
+        if (!file) {
+          failedCount++;
+          continue;
+        }
+        recordRetryableDownload(gameId, resolved.modSummary, file);
+        const installed = await api.gbDownloadAndInstall({
+          gameId,
+          modSummary: resolved.modSummary,
+          file,
+        });
+        if (!installed.enabled) {
+          await api.toggleMod(installed.id, true);
+        }
+        applyModsUpdate(gameId, (prev) => [...prev, { ...installed, enabled: true }]);
+        setAllProfiles((prev) =>
+          prev.map((p) => {
+            if (p.id !== profileId) return p;
+            const existing = p.mods.some((m) => m.modId === installed.id);
+            const nextMods = existing
+              ? p.mods.map((m) => (m.modId === installed.id ? { ...m, enabled: true } : m))
+              : [
+                  ...p.mods,
+                  {
+                    modId: installed.id,
+                    enabled: true,
+                    priority: installed.priority,
+                    disabledPaks: installed.paks
+                      .filter((pk) => !pk.enabled)
+                      .map((pk) => pk.relativePath),
+                  },
+                ];
+            return { ...p, mods: nextMods };
+          }),
+        );
+        downloadedGbIds.push(item.gbId);
+      } catch {
+        failedCount++;
+      }
+    }
+
+    pushToast(
+      `Downloaded ${downloadedGbIds.length} missing mod${downloadedGbIds.length === 1 ? "" : "s"}`,
+      failedCount > 0 ? "warning" : "success",
+      failedCount > 0 ? `${failedCount} failed` : undefined,
+    );
+    return downloadedGbIds;
   };
 
   const handleInstallLinks = async (rawInput: string) => {
@@ -770,6 +890,7 @@ export function App() {
           failedCount++;
           continue;
         }
+        recordRetryableDownload(targetGameId, resolved.modSummary, resolved.matchedFile);
         const installed = await api.gbDownloadAndInstall({
           gameId: targetGameId,
           modSummary: resolved.modSummary,
@@ -788,25 +909,89 @@ export function App() {
     );
   };
 
+  const handleCheckModUpdates = async (): Promise<ModUpdateInfo[]> => {
+    if (!activeGame) return [];
+    try {
+      const updates = await api.checkModUpdates(activeGame.id);
+      if (updates.length === 0) {
+        pushToast("All mods are up to date", "info");
+      } else {
+        pushToast(
+          `Found ${updates.length} mod update${updates.length === 1 ? "" : "s"}`,
+          "info",
+        );
+      }
+      return updates;
+    } catch (e) {
+      pushToast("Update check failed", "error", String(e));
+      return [];
+    }
+  };
+
+  const recordRetryableDownload = (
+    gameId: string,
+    modSummary: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId?: string,
+  ) => {
+    const dlKey = `${gameId}::${modSummary.name}::${file.fileName}`;
+    setRetryableDownloads((prev) => ({
+      ...prev,
+      [dlKey]: { gameId, modSummary, file, replaceModId },
+    }));
+  };
+
   const handleInstallGameBananaFile = async (
     mod: GameBananaModSummary,
     file: GameBananaFile,
     overrideGameId?: string,
+    replaceModId?: string,
   ) => {
     const targetGameId = overrideGameId || activeGame?.id;
     if (!targetGameId) return;
+    recordRetryableDownload(targetGameId, mod, file, replaceModId);
     try {
-      pushToast(`Downloading ${mod.name}`, "info", file.fileName);
+      pushToast(
+        replaceModId ? `Updating ${mod.name}` : `Downloading ${mod.name}`,
+        "info",
+        file.fileName,
+      );
       const installed = await api.gbDownloadAndInstall({
         gameId: targetGameId,
         modSummary: mod,
         file,
+        replaceModId: replaceModId ?? null,
       });
-      applyModsUpdate(targetGameId, (prev) => [...prev, installed]);
-      pushToast(`Installed ${installed.name}`, "success", `${installed.paks.length} pak ready`);
+      applyModsUpdate(targetGameId, (prev) =>
+        replaceModId
+          ? prev.map((m) => (m.id === replaceModId || m.id === installed.id ? installed : m))
+          : [...prev, installed],
+      );
+      pushToast(
+        replaceModId ? `Updated ${installed.name}` : `Installed ${installed.name}`,
+        "success",
+        `${installed.paks.length} pak ready`,
+      );
     } catch (e) {
       pushToast("Download failed", "error", String(e));
     }
+  };
+
+  const getDownloadRetryKey = (dl: DownloadTaskEvent) =>
+    `${dl.gameId}::${dl.modName}::${dl.fileName}`;
+
+  const canRetryDownload = (dl: DownloadTaskEvent) =>
+    Boolean(retryableDownloads[getDownloadRetryKey(dl)]);
+
+  const handleRetryDownload = async (dl: DownloadTaskEvent) => {
+    const entry = retryableDownloads[getDownloadRetryKey(dl)];
+    if (!entry) return;
+    await handleInstallGameBananaFile(
+      entry.modSummary,
+      entry.file,
+      entry.gameId,
+      entry.replaceModId,
+    );
   };
 
   const handleRegisterProtocol = async () => {
@@ -827,6 +1012,39 @@ export function App() {
       pushToast("DBFZ offline EAC binary ready", "success", msg);
     } catch (e) {
       pushToast("EAC setup failed", "error", String(e));
+    }
+  };
+
+  const handleFixPaksModsCasing = async () => {
+    if (!activeGame) return;
+    try {
+      const msg = await api.fixPaksModsCasing(activeGame.id);
+      await refreshHealth(activeGame.id);
+      pushToast("Fixed ~mods folder casing", "success", msg);
+    } catch (e) {
+      pushToast("Failed fixing ~mods casing", "error", String(e));
+    }
+  };
+
+  const handleInstallUe4ssArchive = async () => {
+    if (!activeGame) return;
+    const selected = await open({
+      multiple: false,
+      title: `Select UE4SS or ASI loader archive for ${activeGame.shortName}`,
+      filters: [
+        {
+          name: "Mod loader archives",
+          extensions: ["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "zst", "bz2"],
+        },
+      ],
+    });
+    if (typeof selected !== "string") return;
+    try {
+      const msg = await api.installUe4ssFromArchive(activeGame.id, selected);
+      await refreshHealth(activeGame.id);
+      pushToast("Installed UE4SS / ASI loader", "success", msg);
+    } catch (e) {
+      pushToast("UE4SS / ASI install failed", "error", String(e));
     }
   };
 
@@ -890,6 +1108,7 @@ export function App() {
           isDeploying={isDeploying}
           isLaunching={isLaunching}
           enabledModCount={enabledCount}
+          deployUpToDate={health?.deployUpToDate}
         />
 
         <main className="flex-1 overflow-y-auto">
@@ -901,11 +1120,14 @@ export function App() {
               conflicts={conflicts}
               profiles={activeGameProfiles}
               activeProfileId={activeProfileId}
+              lastDeployLogs={lastDeployLogs}
               onOpenGameSelector={() => setGameSelectorOpen(true)}
               onOpenPath={handleOpenPath}
               onRescan={handleRescanGames}
               onPrepareDbfzEac={handlePrepareDbfzEac}
               onSyncSteamLaunchOptions={handleSyncSteamLaunchOptions}
+              onFixPaksModsCasing={handleFixPaksModsCasing}
+              onInstallUe4ssArchive={handleInstallUe4ssArchive}
               onChangeLaunchMode={async (mode) => {
                 if (!activeGame) return;
                 await handleUpdateGameSettings({
@@ -938,16 +1160,23 @@ export function App() {
               onImportFolder={handleImportFolder}
               onOpenPath={handleOpenPath}
               onDeploy={handleDeploy}
+              onCheckUpdates={handleCheckModUpdates}
+              onUpdateModFile={(mod, file, replaceModId) =>
+                handleInstallGameBananaFile(mod, file, undefined, replaceModId)
+              }
               isDeploying={isDeploying}
             />
           )}
 
-          {activeTab === "browse" && (
+          <div className={activeTab === "browse" ? "h-full" : "hidden"}>
             <BrowseModsView
               key={activeGame?.id ?? "none"}
               activeGame={activeGame}
+              installedMods={activeGameMods}
               settings={settings}
-              onInstallFile={(mod, file) => handleInstallGameBananaFile(mod, file)}
+              onInstallFile={(mod, file, replaceModId) =>
+                handleInstallGameBananaFile(mod, file, undefined, replaceModId)
+              }
               onUpdateGameBananaId={async (gbId) => {
                 if (!activeGame) return;
                 await handleUpdateGameSettings({
@@ -958,7 +1187,7 @@ export function App() {
                 });
               }}
             />
-          )}
+          </div>
 
           {activeTab === "profiles" && (
             <ProfilesView
@@ -971,6 +1200,7 @@ export function App() {
               onDeleteProfile={handleDeleteProfile}
               onExportProfileCode={handleExportProfileCode}
               onImportProfileCode={handleImportProfileCode}
+              onDownloadMissingMods={handleDownloadMissingProfileMods}
             />
           )}
 
@@ -985,6 +1215,8 @@ export function App() {
               protocolStatus={protocolStatus}
               onRegisterProtocol={handleRegisterProtocol}
               onHandleManualUri={handleInstallLinks}
+              canRetryDownload={canRetryDownload}
+              onRetryDownload={handleRetryDownload}
             />
           )}
 
@@ -992,6 +1224,7 @@ export function App() {
             <SettingsView
               settings={settings}
               activeGame={activeGame}
+              sameFilesystemForHardlink={health?.sameFilesystemForHardlink ?? true}
               detectedSteamRoots={detectedSteamRoots}
               protocolStatus={protocolStatus}
               onUpdateSettings={handleUpdateSettings}
@@ -1020,14 +1253,10 @@ export function App() {
       <DeepLinkInstallModal
         resolved={deepLinkModal}
         games={games}
-        onClose={() => setDeepLinkModal(null)}
-        onConfirmInstall={async (gameId) => {
-          if (!deepLinkModal || !deepLinkModal.matchedFile) return;
-          await handleInstallGameBananaFile(
-            deepLinkModal.modSummary,
-            deepLinkModal.matchedFile,
-            gameId,
-          );
+        onClose={() => setDeepLinkQueue((prev) => prev.slice(1))}
+        onConfirmInstall={async (gameId, file) => {
+          if (!deepLinkModal) return;
+          await handleInstallGameBananaFile(deepLinkModal.modSummary, file, gameId);
         }}
       />
 

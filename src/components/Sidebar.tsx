@@ -80,17 +80,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="h-14 px-4 flex items-center gap-2.5 border-b border-[var(--border-subtle)]">
         <div
           aria-hidden="true"
-          className="w-6 h-6 rounded-md bg-[var(--accent-primary)] flex items-center justify-center shrink-0"
+          className="w-6 h-6 rounded-md bg-[#111113] border border-[var(--border-strong)] flex items-center justify-center shrink-0"
         >
-          <span className="text-white font-semibold text-[11px] leading-none">UW</span>
+          <svg
+            viewBox="112 136 288 276"
+            className="w-4 h-4 text-white"
+            fill="currentColor"
+          >
+            <path d="M128 150.5 L159 172 L159 268.5 C159 322 202 365.5 256 365.5 C310 365.5 353 322 353 268.5 L353 172 L384 150.5 L384 268.5 C384 339 326.5 396.5 256 396.5 C185.5 396.5 128 339 128 268.5 Z" />
+            <path d="M178 218 L208 239 L208 264.5 C208 282 215 291 219 294.5 L256 264.5 L293 294.5 C297 291 304 282 304 264.5 L304 239 L334 218 L334 266 C334 301 314 323 291 332.5 L256 304.5 L221 332.5 C198 323 178 301 178 266 Z" />
+          </svg>
         </div>
         <div className="flex items-baseline gap-2 min-w-0">
           <span className="text-[14px] font-medium text-[var(--text-primary)] truncate">
             Universal Will
           </span>
-          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-            v{appVersion}
-          </span>
+          {appVersion && (
+            <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+              v{appVersion}
+            </span>
+          )}
         </div>
       </div>
 

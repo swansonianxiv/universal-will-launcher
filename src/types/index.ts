@@ -58,6 +58,10 @@ export interface InstalledGame {
   supportsSzModlib: boolean;
   supportsUe4ss: boolean;
   hasEac: boolean;
+  protonOverride: string | null;
+  useGamemode: boolean;
+  useMangohud: boolean;
+  extraEnv: string;
   protonLaunchHint: string | null;
   notes: string | null;
   lastDeployedAt: string | null;
@@ -106,6 +110,7 @@ export interface ModItem {
   homepageUrl: string | null;
   gamebananaModId: number | null;
   gamebananaModelType: string | null;
+  gamebananaDateUpdated: number | null;
   installedAt: string;
   updatedAt: string | null;
   sizeBytes: number;
@@ -156,6 +161,9 @@ export interface GameHealthStatus {
   szModlibInstalled: boolean;
   protonLaunchHint: string | null;
   warnings: string[];
+  deployUpToDate: boolean;
+  sameFilesystemForHardlink: boolean;
+  hasCaseConflictModsDir: boolean;
   launchPlan: ModdedLaunchPlan;
 }
 
@@ -180,6 +188,8 @@ export interface AppSettings {
   autoRegisterProtocol: boolean;
   selectedGameId: string | null;
   activeProfiles: Record<string, string>;
+  customModsDir: string | null;
+  muteThemeSfx: boolean;
 }
 
 export interface ProtocolStatus {
@@ -287,11 +297,29 @@ export interface CreatedProfileResult {
   mods: ModItem[];
 }
 
+export interface ModUpdateInfo {
+  modId: string;
+  gamebananaModId: number;
+  modelType: string;
+  modName: string;
+  latestDateUpdated: number;
+  modSummary: GameBananaModSummary;
+}
+
+export interface MissingSharedMod {
+  name: string;
+  gbId: number | null;
+  modelType: string;
+}
+
 export interface ImportedProfileResult {
   profile: ModProfile;
   mods: ModItem[];
   matchedCount: number;
   missingMods: string[];
+  missingModDetails: MissingSharedMod[];
+  sourceGameId: string;
+  gameMismatch: boolean;
 }
 
 export interface ToastMessage {

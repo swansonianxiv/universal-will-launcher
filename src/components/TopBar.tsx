@@ -21,6 +21,7 @@ interface TopBarProps {
   isDeploying: boolean;
   isLaunching: boolean;
   enabledModCount: number;
+  deployUpToDate?: boolean;
 }
 
 const TAB_TITLES: Record<NavTab, string> = {
@@ -43,9 +44,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   isDeploying,
   isLaunching,
   enabledModCount,
+  deployUpToDate,
 }) => {
   const [profileOpen, setProfileOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const needsBuild = deployUpToDate === false && enabledModCount > 0;
 
   useEffect(() => {
     if (!profileOpen) return;
@@ -124,14 +127,21 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={onDeploy}
               disabled={isDeploying || isLaunching}
               title="Build ~mods folder and copy .sig files without launching"
-              className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 disabled:opacity-50 cursor-pointer"
+              className={`h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border flex items-center gap-2 text-xs font-medium transition-colors duration-150 disabled:opacity-50 cursor-pointer ${
+                needsBuild
+                  ? "border-[var(--warning)]/45 text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
             >
               {isDeploying ? (
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
               ) : (
                 <Hammer className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
               )}
-              <span>Build</span>
+              {needsBuild && !isDeploying && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)] shrink-0" />
+              )}
+              <span>{needsBuild ? "Build needed" : "Build"}</span>
             </button>
 
             <button

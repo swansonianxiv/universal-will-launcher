@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Download, Loader2, Trash2, ArrowRight } from "lucide-react";
+import { Download, Loader2, Trash2, ArrowRight, RotateCcw } from "lucide-react";
 import type { DownloadTaskEvent, ProtocolStatus } from "../../types";
 import { formatBytes } from "../../lib/themes";
 
@@ -9,6 +9,8 @@ interface DownloadsViewProps {
   protocolStatus: ProtocolStatus | null;
   onRegisterProtocol: () => Promise<void>;
   onHandleManualUri: (uri: string) => Promise<void>;
+  canRetryDownload: (dl: DownloadTaskEvent) => boolean;
+  onRetryDownload: (dl: DownloadTaskEvent) => Promise<void>;
 }
 
 export const DownloadsView: React.FC<DownloadsViewProps> = ({
@@ -17,6 +19,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   protocolStatus,
   onRegisterProtocol,
   onHandleManualUri,
+  canRetryDownload,
+  onRetryDownload,
 }) => {
   const [manualUri, setManualUri] = useState("");
   const [resolving, setResolving] = useState(false);
@@ -158,7 +162,19 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         <span className="text-[var(--success)]">Installed</span>
                       )}
                       {dl.status === "failed" && (
-                        <span className="text-[var(--danger)]">Failed</span>
+                        <>
+                          <span className="text-[var(--danger)]">Failed</span>
+                          {canRetryDownload(dl) && (
+                            <button
+                              type="button"
+                              onClick={() => onRetryDownload(dl)}
+                              className="h-7 px-2.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5 text-xs font-sans font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
+                              <span>Retry</span>
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>

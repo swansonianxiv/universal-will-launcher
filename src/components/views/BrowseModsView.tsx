@@ -24,6 +24,7 @@ import type {
   GameBananaFile,
   GameBananaModSummary,
   InstalledGame,
+  ModItem,
 } from "../../types";
 import { api } from "../../lib/tauri";
 import { formatCompactNumber, formatRelativeUnix } from "../../lib/themes";
@@ -32,13 +33,19 @@ import { CustomSelect } from "../CustomSelect";
 
 interface BrowseModsViewProps {
   activeGame: InstalledGame | null;
+  installedMods: ModItem[];
   settings: AppSettings;
-  onInstallFile: (mod: GameBananaModSummary, file: GameBananaFile) => Promise<void>;
+  onInstallFile: (
+    mod: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId?: string,
+  ) => Promise<void>;
   onUpdateGameBananaId: (gbId: number) => Promise<void>;
 }
 
 export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   activeGame,
+  installedMods,
   settings,
   onInstallFile,
   onUpdateGameBananaId,
@@ -70,7 +77,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedMod, setSelectedMod] = useState<GameBananaModSummary | null>(null);
-  const [installingFileId, setInstallingFileId] = useState<number | null>(null);
+  const [installingFileIds, setInstallingFileIds] = useState<Set<number>>(() => new Set());
   const [manualGbId, setManualGbId] = useState("");
 
   const catsReqRef = useRef(0);
@@ -270,6 +277,16 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
     loadFeed();
   }, [loadFeed]);
 
+  const installedByGbId = useMemo(() => {
+    const map = new Map<number, ModItem>();
+    for (const m of installedMods) {
+      if (m.gamebananaModId !== null) {
+        map.set(m.gamebananaModId, m);
+      }
+    }
+    return map;
+  }, [installedMods]);
+
   const handleCloseModal = useCallback(() => setSelectedMod(null), []);
 
   if (!activeGame) {
@@ -323,26 +340,41 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
     );
   }
 
-  const handleQuickInstall = async (mod: GameBananaModSummary) => {
+  const installWithQueue = async (
+    mod: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId?: string,
+  ) => {
+    setInstallingFileIds((prev) => {
+      const next = new Set(prev);
+      next.add(file.id);
+      return next;
+    });
+    try {
+      await onInstallFile(mod, file, replaceModId);
+    } finally {
+      setInstallingFileIds((prev) => {
+        const next = new Set(prev);
+        next.delete(file.id);
+        return next;
+      });
+    }
+  };
+
+  const handleQuickInstall = async (mod: GameBananaModSummary, installedMod: ModItem | null) => {
     if (mod.files.length === 1) {
-      setInstallingFileId(mod.files[0].id);
-      try {
-        await onInstallFile(mod, mod.files[0]);
-      } finally {
-        setInstallingFileId(null);
-      }
+      await installWithQueue(mod, mod.files[0], installedMod?.id);
     } else {
       setSelectedMod(mod);
     }
   };
 
-  const handleModalInstall = async (mod: GameBananaModSummary, file: GameBananaFile) => {
-    setInstallingFileId(file.id);
-    try {
-      await onInstallFile(mod, file);
-    } finally {
-      setInstallingFileId(null);
-    }
+  const handleModalInstall = async (
+    mod: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId?: string,
+  ) => {
+    await installWithQueue(mod, file, replaceModId);
   };
 
   const handleRefreshAll = async () => {
@@ -862,7 +894,11 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {records.map((mod) => {
-            const busy = mod.files.some((f) => f.id === installingFileId);
+            const busy = mod.files.some((f) => installingFileIds.has(f.id));
+            const installedMod = installedByGbId.get(mod.id) ?? null;
+            const hasUpdate =
+              installedMod !== null &&
+              mod.dateUpdated > (installedMod.gamebananaDateUpdated ?? 0);
             return (
               <div
                 key={`${mod.modelType}-${mod.id}`}
@@ -887,7 +923,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                     </div>
                   )}
 
-                  <div className="absolute top-2 left-2 flex items-center gap-1.5 max-w-[85%]">
+                  <div className="absolute top-2 left-2 flex items-center gap-1.5 max-w-[70%]">
                     <span className="px-2 py-0.5 rounded bg-black/75 text-xs text-[var(--text-primary)] truncate">
                       {mod.category}
                     </span>
@@ -897,6 +933,18 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                       </span>
                     )}
                   </div>
+
+                  {installedMod && (
+                    <span
+                      className={`absolute top-2 right-2 px-2 py-0.5 rounded text-xs font-medium shrink-0 ${
+                        hasUpdate
+                          ? "bg-[var(--warning)] text-black"
+                          : "bg-black/80 text-[var(--success)] border border-[var(--success)]/35"
+                      }`}
+                    >
+                      {hasUpdate ? "Update" : "Installed"}
+                    </span>
+                  )}
 
                   {mod.dateUpdated > 0 && (
                     <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-xs font-mono text-[var(--text-secondary)]">
@@ -941,8 +989,8 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                     </div>
 
                     <button
-                      disabled={mod.files.length === 0 || installingFileId !== null}
-                      onClick={() => handleQuickInstall(mod)}
+                      disabled={mod.files.length === 0 || busy}
+                      onClick={() => handleQuickInstall(mod, installedMod)}
                       className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-1.5 text-xs font-medium text-white disabled:opacity-40 transition-[background-color,transform] duration-150 cursor-pointer tabular-nums"
                     >
                       {busy ? (
@@ -954,7 +1002,9 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
                         {mod.files.length > 1
                           ? `Files (${mod.files.length})`
                           : mod.files.length === 1
-                            ? "Install"
+                            ? hasUpdate
+                              ? "Update"
+                              : "Install"
                             : "No files"}
                       </span>
                     </button>
@@ -993,9 +1043,10 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
       <ModDetailModal
         mod={selectedMod}
+        installedMod={selectedMod ? installedByGbId.get(selectedMod.id) ?? null : null}
         onClose={handleCloseModal}
         onInstallFile={handleModalInstall}
-        installingFileId={installingFileId}
+        installingFileIds={installingFileIds}
       />
     </div>
   );

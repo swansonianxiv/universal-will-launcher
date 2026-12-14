@@ -16,6 +16,7 @@ import type {
   ModConflict,
   ModItem,
   ModProfile,
+  ModUpdateInfo,
   ProtocolStatus,
 } from "../types";
 
@@ -38,7 +39,17 @@ export const api = {
     forceModLaunchOptions?: boolean;
     requiredModArgs?: string[];
     requiredDllOverrides?: string[];
+    protonOverride?: string | null;
+    useGamemode?: boolean;
+    useMangohud?: boolean;
+    extraEnv?: string;
   }) => invoke<InstalledGame>("update_game_settings", params),
+
+  listAvailableProtons: () => invoke<string[]>("list_available_protons"),
+  fixPaksModsCasing: (gameId: string) =>
+    invoke<string>("fix_paks_mods_casing", { gameId }),
+  installUe4ssFromArchive: (gameId: string, archivePath: string) =>
+    invoke<string>("install_ue4ss_from_archive", { gameId, archivePath }),
 
   getGameHealth: (gameId: string) => invoke<GameHealthStatus>("get_game_health", { gameId }),
   syncSteamLaunchOptions: (gameId: string) =>
@@ -122,10 +133,14 @@ export const api = {
     gameId: string;
     modSummary: GameBananaModSummary;
     file: GameBananaFile;
+    replaceModId?: string | null;
   }) => invoke<ModItem>("gb_download_and_install", params),
+  checkModUpdates: (gameId: string) =>
+    invoke<ModUpdateInfo[]>("check_mod_updates", { gameId }),
   resolveUnverumUri: (rawUri: string) =>
     invoke<DeepLinkResolved>("resolve_unverum_uri", { rawUri }),
 
   registerProtocol: () => invoke<ProtocolStatus>("register_protocol"),
   getModsStorageDir: () => invoke<string>("get_mods_storage_dir"),
+  getLastLaunchLog: () => invoke<string>("get_last_launch_log"),
 };

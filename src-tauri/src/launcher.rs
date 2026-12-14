@@ -49,6 +49,29 @@ pub fn clean_external_command(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
+/// Locate an auxiliary binary (e.g. `7z`, `unrar`, `bsdtar`) bundled inside an AppImage
+/// (`$APPDIR/usr/bin/<binary>`), alongside the current executable, or on `PATH`.
+// shortcut: shells out to bundled/host 7z/unrar because sevenz-rust2 is not cached offline; add sevenz-rust2 when online for pure-Rust .7z
+pub fn find_bundled_or_path(binary: &str) -> Option<PathBuf> {
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        if !appdir.trim().is_empty() {
+            let candidate = Path::new(&appdir).join("usr/bin").join(binary);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join(binary);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    find_in_path(binary)
+}
+
 /// Fast zero-spawn PATH lookup for an executable binary on Linux.
 pub fn find_in_path(binary: &str) -> Option<PathBuf> {
     let is_exec = |p: &Path| -> bool {
@@ -201,30 +224,9 @@ pub struct DetectedProton {
     pub compat_data: Option<PathBuf>,
 }
 
-/// Discover the exact Steam Proton binary and compatdata prefix for a given Steam AppID.
-pub fn resolve_proton_for_game(app_id: Option<&str>) -> Option<DetectedProton> {
-    let roots = discover_steam_roots();
-    let mut compat_data: Option<PathBuf> = None;
-    let mut primary_root: Option<PathBuf> = None;
+fn discover_proton_candidates(roots: &[PathBuf]) -> Vec<(String, PathBuf, PathBuf)> {
     let mut proton_candidates: Vec<(String, PathBuf, PathBuf)> = Vec::new();
-    let mut mapped_tool_name: Option<String> = None;
-
-    for root in &roots {
-        if primary_root.is_none() {
-            primary_root = Some(root.clone());
-        }
-
-        // Check Steam's config/config.vdf CompatToolMapping for this app_id
-        if mapped_tool_name.is_none() {
-            if let Some(aid) = app_id {
-                let cfg_path = root.join("config/config.vdf");
-                if let Ok(content) = fs::read_to_string(&cfg_path) {
-                    mapped_tool_name = parse_compat_tool_mapping(&content, aid)
-                        .or_else(|| parse_compat_tool_mapping(&content, "0"));
-                }
-            }
-        }
-
+    for root in roots {
         // Scan compatibilitytools.d (GE-Proton, Proton-CachyOS, etc.)
         let compat_dirs = [
             root.join("compatibilitytools.d"),
@@ -243,17 +245,8 @@ pub fn resolve_proton_for_game(app_id: Option<&str>) -> Option<DetectedProton> {
             }
         }
 
-        // Scan all Steam libraries for compatdata/<appid> and steamapps/common/Proton*
+        // Scan all Steam libraries for steamapps/common/Proton*
         for steamapps in parse_steam_library_folders(root) {
-            if compat_data.is_none() {
-                if let Some(aid) = app_id {
-                    let cd = steamapps.join("compatdata").join(aid);
-                    if cd.is_dir() {
-                        compat_data = Some(cd);
-                    }
-                }
-            }
-
             let common = steamapps.join("common");
             if let Ok(entries) = fs::read_dir(&common) {
                 for entry in entries.flatten() {
@@ -269,19 +262,103 @@ pub fn resolve_proton_for_game(app_id: Option<&str>) -> Option<DetectedProton> {
             }
         }
     }
+    proton_candidates
+}
 
+/// Return a deduplicated, sorted list of all discovered Proton installation names.
+pub fn list_available_protons() -> Vec<String> {
+    let roots = discover_steam_roots();
+    let mut names: Vec<String> = discover_proton_candidates(&roots)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn normalize_proton_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn find_matching_proton<'a>(
+    candidates: &'a [(String, PathBuf, PathBuf)],
+    target: &str,
+) -> Option<&'a (String, PathBuf, PathBuf)> {
+    let tl_norm = normalize_proton_name(target);
+    if tl_norm.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(target.trim()))
+        .or_else(|| {
+            candidates.iter().find(|(n, _, _)| {
+                let nl = normalize_proton_name(n);
+                nl == tl_norm || nl.contains(&tl_norm) || tl_norm.contains(&nl)
+            })
+        })
+}
+
+/// Discover the exact Steam Proton binary and compatdata prefix for a given Steam AppID.
+pub fn resolve_proton_for_game(
+    app_id: Option<&str>,
+    proton_override: Option<&str>,
+) -> Option<DetectedProton> {
+    let roots = discover_steam_roots();
+    let mut compat_data: Option<PathBuf> = None;
+    let mut primary_root: Option<PathBuf> = None;
+    let mut mapped_tool_name: Option<String> = None;
+
+    for root in &roots {
+        if primary_root.is_none() {
+            primary_root = Some(root.clone());
+        }
+        if mapped_tool_name.is_none() {
+            if let Some(aid) = app_id {
+                let cfg_path = root.join("config/config.vdf");
+                if let Ok(content) = fs::read_to_string(&cfg_path) {
+                    mapped_tool_name = parse_compat_tool_mapping(&content, aid)
+                        .or_else(|| parse_compat_tool_mapping(&content, "0"));
+                }
+            }
+        }
+        if compat_data.is_none() {
+            if let Some(aid) = app_id {
+                for steamapps in parse_steam_library_folders(root) {
+                    let cd = steamapps.join("compatdata").join(aid);
+                    if cd.is_dir() {
+                        compat_data = Some(cd);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut proton_candidates = discover_proton_candidates(&roots);
     if proton_candidates.is_empty() {
         return None;
     }
 
+    // 0. Per-game explicit override
+    if let Some(ov) = proton_override.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((name, bin, root)) = find_matching_proton(&proton_candidates, ov) {
+            return Some(DetectedProton {
+                name: name.clone(),
+                proton_bin: bin.clone(),
+                steam_root: root.clone(),
+                compat_data,
+            });
+        }
+    }
+
     // 1. Exact match from Steam CompatToolMapping
     if let Some(ref mapped) = mapped_tool_name {
-        let ml = mapped.to_lowercase();
-        if let Some((name, bin, root)) = proton_candidates.iter().find(|(n, _, _)| {
-            let nl = n.to_lowercase().replace([' ', '-'], "_");
-            let ml_norm = ml.replace([' ', '-'], "_");
-            nl == ml_norm || nl.contains(&ml_norm) || ml_norm.contains(&nl)
-        }) {
+        if let Some((name, bin, root)) = find_matching_proton(&proton_candidates, mapped) {
             return Some(DetectedProton {
                 name: name.clone(),
                 proton_bin: bin.clone(),
@@ -337,11 +414,7 @@ fn parse_compat_tool_mapping(vdf: &str, app_id: &str) -> Option<String> {
     }
 }
 
-fn find_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
-    if let Some(steam_bin) = find_in_path("steam") {
-        return Some((steam_bin, vec![]));
-    }
-    // Check Flatpak Steam without spawning slow probes
+fn find_flatpak_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
     let mut flatpak_exports = vec![PathBuf::from(
         "/var/lib/flatpak/exports/bin/com.valvesoftware.Steam",
     )];
@@ -357,6 +430,22 @@ fn find_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
         }
     }
     None
+}
+
+fn find_steam_cli() -> Option<(PathBuf, Vec<&'static str>)> {
+    if let Some(steam_bin) = find_in_path("steam") {
+        return Some((steam_bin, vec![]));
+    }
+    find_flatpak_steam_cli()
+}
+
+fn find_steam_cli_for_game(game: &InstalledGame) -> Option<(PathBuf, Vec<&'static str>)> {
+    if game.install_dir.contains(".var/app/com.valvesoftware.Steam") {
+        if let Some(fp) = find_flatpak_steam_cli() {
+            return Some(fp);
+        }
+    }
+    find_steam_cli()
 }
 
 /// Locate Valve's Steam Linux Runtime 3.0 (sniper) `_v2-entry-point` needed by Proton 8/9/10/Experimental.
@@ -381,21 +470,95 @@ fn find_steam_sniper_entry_point(steam_root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Find Steam's `userdata/<uid>/config/localconfig.vdf` files on disk.
+pub fn steamid64_to_account_id3(steamid64: u64) -> Option<u32> {
+    let diff = steamid64.checked_sub(76_561_197_960_265_728)?;
+    u32::try_from(diff).ok()
+}
+
+fn parse_most_recent_steam_account_id(loginusers_vdf: &str) -> Option<u32> {
+    let (us, ue) = find_vdf_block_range(loginusers_vdf, "users", 0, loginusers_vdf.len())?;
+    let bytes = loginusers_vdf.as_bytes();
+    let mut i = us;
+    let mut depth: i32 = 0;
+
+    while i < ue {
+        match bytes[i] {
+            b'"' => {
+                let ts = i + 1;
+                i += 1;
+                while i < ue {
+                    if bytes[i] == b'\\' && i + 1 < ue {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                let te = i;
+                i += 1;
+                if depth == 0 {
+                    let key = &loginusers_vdf[ts..te];
+                    if let Ok(steamid64) = key.parse::<u64>() {
+                        if let Some((bs, be)) = find_vdf_block_range(loginusers_vdf, key, ts.saturating_sub(1), ue) {
+                            if let Some((vs, ve)) =
+                                find_vdf_direct_value_range(loginusers_vdf, bs, be, "MostRecent")
+                            {
+                                if unescape_vdf_string(&loginusers_vdf[vs..ve]).trim() == "1" {
+                                    if let Some(id3) = steamid64_to_account_id3(steamid64) {
+                                        return Some(id3);
+                                    }
+                                }
+                            }
+                            i = be + 1;
+                        }
+                    }
+                }
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth = (depth - 1).max(0);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Find Steam's `userdata/<uid>/config/localconfig.vdf` files on disk,
+/// prioritizing the most recently logged-in user from `config/loginusers.vdf`.
 fn find_steam_localconfigs() -> Vec<PathBuf> {
-    let mut configs = Vec::new();
+    let mut prioritized = Vec::new();
+    let mut others = Vec::new();
     for root in discover_steam_roots() {
+        let active_uid = fs::read_to_string(root.join("config/loginusers.vdf"))
+            .ok()
+            .and_then(|s| parse_most_recent_steam_account_id(&s))
+            .map(|id| id.to_string());
         let userdata = root.join("userdata");
         if let Ok(entries) = fs::read_dir(&userdata) {
             for entry in entries.flatten() {
                 let cfg = entry.path().join("config/localconfig.vdf");
                 if cfg.is_file() {
-                    configs.push(cfg);
+                    let is_active = active_uid
+                        .as_deref()
+                        .is_some_and(|u| entry.file_name().to_string_lossy() == u);
+                    if is_active {
+                        prioritized.push(cfg);
+                    } else {
+                        others.push(cfg);
+                    }
                 }
             }
         }
     }
-    configs
+    prioritized.extend(others);
+    prioritized
 }
 
 /// Find the byte range `(body_start, body_end)` inside a Valve KeyValues (VDF) block
@@ -623,12 +786,90 @@ fn has_dll_override(opts: &str, dll: &str) -> bool {
     false
 }
 
+/// Parse `KEY=VALUE` environment variable pairs, respecting simple single or double quotes.
+pub fn parse_extra_env(raw: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut token = String::new();
+        let mut quote: Option<char> = None;
+        while let Some(&ch) = chars.peek() {
+            if let Some(q) = quote {
+                chars.next();
+                if ch == q {
+                    quote = None;
+                } else {
+                    token.push(ch);
+                }
+            } else if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+                chars.next();
+            } else if ch.is_whitespace() {
+                break;
+            } else {
+                token.push(ch);
+                chars.next();
+            }
+        }
+        if let Some((k, v)) = token.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                pairs.push((key.to_string(), v.to_string()));
+            }
+        }
+    }
+    pairs
+}
+
+fn format_env_assignment(key: &str, val: &str) -> String {
+    if val.is_empty() || val.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        format!("{}=\"{}\"", key, val.replace('"', "\\\""))
+    } else {
+        format!("{}={}", key, val)
+    }
+}
+
+fn has_wrapper_token(opts: &str, token: &str) -> bool {
+    let prefix = opts
+        .split_once("%command%")
+        .map(|(before, _)| before)
+        .unwrap_or(opts);
+    prefix.split_whitespace().any(|t| t == token)
+}
+
+fn has_env_var(opts: &str, key: &str) -> bool {
+    let prefix = opts
+        .split_once("%command%")
+        .map(|(before, _)| before)
+        .unwrap_or(opts);
+    let needle = format!("{}=", key);
+    prefix
+        .split_whitespace()
+        .any(|t| t.starts_with(&needle))
+}
+
+fn insert_before_command(opts: &mut String, token: &str) {
+    if let Some(pos) = opts.find("%command%") {
+        opts.insert_str(pos, &format!("{} ", token));
+    } else {
+        *opts = format!("{} {}", token, opts);
+    }
+}
+
 /// Merge required mod flags and `WINEDLLOVERRIDES` into a user's existing Steam `LaunchOptions`
 /// without wiping `gamemoderun`, `mangohud`, existing DLL overrides, or custom flags.
-fn merge_steam_launch_options(
+#[allow(clippy::too_many_arguments)]
+fn merge_steam_launch_options_with_opts(
     existing: &str,
     forced_args: &[String],
     effective_dlls: &[String],
+    use_gamemode: bool,
+    use_mangohud: bool,
+    extra_env: &[(String, String)],
 ) -> String {
     let trimmed = existing.trim();
     if trimmed.is_empty() {
@@ -643,7 +884,13 @@ fn merge_steam_launch_options(
                     .join(";"),
             )
         };
-        return build_steam_launch_options_line(forced_args, dll_env.as_deref());
+        return build_steam_launch_options_line(
+            forced_args,
+            dll_env.as_deref(),
+            use_gamemode,
+            use_mangohud,
+            extra_env,
+        );
     }
 
     let mut merged = trimmed.to_string();
@@ -675,6 +922,16 @@ fn merge_steam_launch_options(
         }
     }
 
+    // 1b. Prepend any missing extra env vars
+    let missing_env: Vec<String> = extra_env
+        .iter()
+        .filter(|(k, _)| !has_env_var(&merged, k))
+        .map(|(k, v)| format_env_assignment(k, v))
+        .collect();
+    if !missing_env.is_empty() {
+        merged = format!("{} {}", missing_env.join(" "), merged);
+    }
+
     // 2. Ensure %command% is present when env prefixes or forced args are used.
     if !merged.contains("%command%") {
         if let Some(caps) = wine_dll_overrides_regex().captures(&merged) {
@@ -691,6 +948,14 @@ fn merge_steam_launch_options(
         }
     }
 
+    // 2b. Ensure gamemoderun / mangohud wrappers sit before %command%
+    if use_gamemode && !has_wrapper_token(&merged, "gamemoderun") {
+        insert_before_command(&mut merged, "gamemoderun");
+    }
+    if use_mangohud && !has_wrapper_token(&merged, "mangohud") {
+        insert_before_command(&mut merged, "mangohud");
+    }
+
     // 3. Append any missing forced CLI arguments after %command%.
     for arg in forced_args {
         if !has_launch_arg(&merged, arg) {
@@ -702,13 +967,30 @@ fn merge_steam_launch_options(
     merged
 }
 
-fn check_localconfig_synced_in_text(
+#[allow(dead_code)]
+fn merge_steam_launch_options(
+    existing: &str,
+    forced_args: &[String],
+    effective_dlls: &[String],
+) -> String {
+    merge_steam_launch_options_with_opts(existing, forced_args, effective_dlls, false, false, &[])
+}
+
+fn check_localconfig_synced_in_text_with_opts(
     vdf: &str,
     app_id: &str,
     forced_args: &[String],
     effective_dlls: &[String],
+    use_gamemode: bool,
+    use_mangohud: bool,
+    extra_env: &[(String, String)],
 ) -> bool {
-    if forced_args.is_empty() && effective_dlls.is_empty() {
+    if forced_args.is_empty()
+        && effective_dlls.is_empty()
+        && !use_gamemode
+        && !use_mangohud
+        && extra_env.is_empty()
+    {
         return true;
     }
     let Some((bs, be)) = find_steam_app_block_in_localconfig(vdf, app_id) else {
@@ -720,19 +1002,50 @@ fn check_localconfig_synced_in_text(
     let opts = unescape_vdf_string(&vdf[vs..ve]);
     let all_args = forced_args.iter().all(|a| has_launch_arg(&opts, a));
     let all_dlls = effective_dlls.iter().all(|d| has_dll_override(&opts, d));
-    all_args && all_dlls
+    let gm_ok = !use_gamemode || has_wrapper_token(&opts, "gamemoderun");
+    let mh_ok = !use_mangohud || has_wrapper_token(&opts, "mangohud");
+    let env_ok = extra_env.iter().all(|(k, _)| has_env_var(&opts, k));
+    all_args && all_dlls && gm_ok && mh_ok && env_ok
 }
 
-fn update_localconfig_launch_options(
+#[cfg(test)]
+fn check_localconfig_synced_in_text(
     vdf: &str,
     app_id: &str,
     forced_args: &[String],
     effective_dlls: &[String],
+) -> bool {
+    check_localconfig_synced_in_text_with_opts(
+        vdf,
+        app_id,
+        forced_args,
+        effective_dlls,
+        false,
+        false,
+        &[],
+    )
+}
+
+fn update_localconfig_launch_options_with_opts(
+    vdf: &str,
+    app_id: &str,
+    forced_args: &[String],
+    effective_dlls: &[String],
+    use_gamemode: bool,
+    use_mangohud: bool,
+    extra_env: &[(String, String)],
 ) -> Option<String> {
     let (bs, be) = find_steam_app_block_in_localconfig(vdf, app_id)?;
     if let Some((vs, ve)) = find_vdf_direct_value_range(vdf, bs, be, "LaunchOptions") {
         let existing = unescape_vdf_string(&vdf[vs..ve]);
-        let merged = merge_steam_launch_options(&existing, forced_args, effective_dlls);
+        let merged = merge_steam_launch_options_with_opts(
+            &existing,
+            forced_args,
+            effective_dlls,
+            use_gamemode,
+            use_mangohud,
+            extra_env,
+        );
         let desired_escaped = escape_vdf_string(&merged);
         let mut out = String::with_capacity(vdf.len() + desired_escaped.len());
         out.push_str(&vdf[..vs]);
@@ -740,7 +1053,14 @@ fn update_localconfig_launch_options(
         out.push_str(&vdf[ve..]);
         return Some(out);
     }
-    let merged = merge_steam_launch_options("", forced_args, effective_dlls);
+    let merged = merge_steam_launch_options_with_opts(
+        "",
+        forced_args,
+        effective_dlls,
+        use_gamemode,
+        use_mangohud,
+        extra_env,
+    );
     let desired_escaped = escape_vdf_string(&merged);
     let body_trimmed_end = vdf[bs..be].trim_end().len() + bs;
     let mut out = String::with_capacity(vdf.len() + desired_escaped.len() + 64);
@@ -753,10 +1073,31 @@ fn update_localconfig_launch_options(
     Some(out)
 }
 
+#[cfg(test)]
+fn update_localconfig_launch_options(
+    vdf: &str,
+    app_id: &str,
+    forced_args: &[String],
+    effective_dlls: &[String],
+) -> Option<String> {
+    update_localconfig_launch_options_with_opts(
+        vdf,
+        app_id,
+        forced_args,
+        effective_dlls,
+        false,
+        false,
+        &[],
+    )
+}
+
 fn check_localconfig_synced(
     app_id: Option<&str>,
     forced_args: &[String],
     effective_dlls: &[String],
+    use_gamemode: bool,
+    use_mangohud: bool,
+    extra_env: &[(String, String)],
 ) -> bool {
     let Some(aid) = app_id else {
         return false;
@@ -765,9 +1106,28 @@ fn check_localconfig_synced(
     if configs.is_empty() {
         return false;
     }
-    for cfg in configs {
-        if let Ok(text) = fs::read_to_string(&cfg) {
-            if check_localconfig_synced_in_text(&text, aid, forced_args, effective_dlls) {
+    for (idx, cfg) in configs.iter().enumerate() {
+        if let Ok(text) = fs::read_to_string(cfg) {
+            if idx == 0 && find_steam_app_block_in_localconfig(&text, aid).is_some() {
+                return check_localconfig_synced_in_text_with_opts(
+                    &text,
+                    aid,
+                    forced_args,
+                    effective_dlls,
+                    use_gamemode,
+                    use_mangohud,
+                    extra_env,
+                );
+            }
+            if check_localconfig_synced_in_text_with_opts(
+                &text,
+                aid,
+                forced_args,
+                effective_dlls,
+                use_gamemode,
+                use_mangohud,
+                extra_env,
+            ) {
                 return true;
             }
         }
@@ -776,10 +1136,25 @@ fn check_localconfig_synced(
 }
 
 /// Build the recommended Steam Launch Options string for Steam UI / localconfig.vdf.
-pub fn build_steam_launch_options_line(forced_args: &[String], wine_dll_env: Option<&str>) -> String {
+pub fn build_steam_launch_options_line(
+    forced_args: &[String],
+    wine_dll_env: Option<&str>,
+    use_gamemode: bool,
+    use_mangohud: bool,
+    extra_env: &[(String, String)],
+) -> String {
     let mut parts = Vec::new();
+    for (k, v) in extra_env {
+        parts.push(format_env_assignment(k, v));
+    }
     if let Some(env_val) = wine_dll_env {
         parts.push(format!("WINEDLLOVERRIDES=\"{}\"", env_val));
+    }
+    if use_gamemode {
+        parts.push("gamemoderun".to_string());
+    }
+    if use_mangohud {
+        parts.push("mangohud".to_string());
     }
     parts.push("%command%".to_string());
     for a in forced_args {
@@ -818,13 +1193,25 @@ pub fn compute_modded_launch_plan(game: &InstalledGame) -> ModdedLaunchPlan {
     let forced_args = collect_forced_mod_args(game);
     let (detected_hook_dlls, effective_dll_overrides, wine_dll_overrides_env) =
         collect_effective_dll_overrides(game);
-    let proton = resolve_proton_for_game(game.steam_app_id.as_deref());
-    let steam_launch_options_line =
-        build_steam_launch_options_line(&forced_args, wine_dll_overrides_env.as_deref());
+    let extra_env_pairs = parse_extra_env(&game.extra_env);
+    let proton = resolve_proton_for_game(
+        game.steam_app_id.as_deref(),
+        game.proton_override.as_deref(),
+    );
+    let steam_launch_options_line = build_steam_launch_options_line(
+        &forced_args,
+        wine_dll_overrides_env.as_deref(),
+        game.use_gamemode,
+        game.use_mangohud,
+        &extra_env_pairs,
+    );
     let steam_localconfig_synced = check_localconfig_synced(
         game.steam_app_id.as_deref(),
         &forced_args,
         &effective_dll_overrides,
+        game.use_gamemode,
+        game.use_mangohud,
+        &extra_env_pairs,
     );
 
     let has_dbfz_eac_bin = game.definition_id.as_deref() == Some("dbfz")
@@ -867,10 +1254,24 @@ pub fn compute_modded_launch_plan(game: &InstalledGame) -> ModdedLaunchPlan {
                 .as_ref()
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| "Proton (not found)".into());
-            let env_prefix = wine_dll_overrides_env
-                .as_ref()
-                .map(|e| format!("WINEDLLOVERRIDES=\"{}\" ", e))
-                .unwrap_or_default();
+            let mut prefix_parts: Vec<String> = extra_env_pairs
+                .iter()
+                .map(|(k, v)| format_env_assignment(k, v))
+                .collect();
+            if let Some(ref e) = wine_dll_overrides_env {
+                prefix_parts.push(format!("WINEDLLOVERRIDES=\"{}\"", e));
+            }
+            if game.use_gamemode {
+                prefix_parts.push("gamemoderun".into());
+            }
+            if game.use_mangohud {
+                prefix_parts.push("mangohud".into());
+            }
+            let env_prefix = if prefix_parts.is_empty() {
+                String::new()
+            } else {
+                format!("{} ", prefix_parts.join(" "))
+            };
             let args_suffix = if forced_args.is_empty() {
                 String::new()
             } else {
@@ -1035,16 +1436,20 @@ pub fn sync_steam_launch_options(game: &InstalledGame) -> Result<String, String>
         return Err("No Steam userdata/config/localconfig.vdf found.".into());
     }
 
+    let extra_env_pairs = parse_extra_env(&game.extra_env);
     let mut updated_count = 0usize;
     for cfg in &configs {
         let Ok(content) = fs::read_to_string(cfg) else {
             continue;
         };
-        let Some(replaced) = update_localconfig_launch_options(
+        let Some(replaced) = update_localconfig_launch_options_with_opts(
             &content,
             app_id,
             &plan.forced_args,
             &plan.effective_dll_overrides,
+            game.use_gamemode,
+            game.use_mangohud,
+            &extra_env_pairs,
         ) else {
             continue;
         };
@@ -1074,8 +1479,31 @@ pub fn sync_steam_launch_options(game: &InstalledGame) -> Result<String, String>
     ))
 }
 
+fn device_id_for_nearest_existing(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for anc in path.ancestors() {
+            if anc.exists() {
+                return fs::metadata(anc).ok().map(|m| m.dev());
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Inspect a game's installation health on Linux (Paks, .sig, UE4SS, ASI loader, DBFZ EAC bypass, SZModLib, launch plan).
-pub fn inspect_game_health(game: &InstalledGame) -> GameHealthStatus {
+pub fn inspect_game_health(
+    game: &InstalledGame,
+    mods: &[ModItem],
+    deploy_mode: &DeployMode,
+    mods_root: &Path,
+) -> GameHealthStatus {
     let install_path = Path::new(&game.install_dir);
     let paks_path = Path::new(&game.paks_dir);
     let mods_deploy_path = Path::new(&game.mods_deploy_dir);
@@ -1159,12 +1587,14 @@ pub fn inspect_game_health(game: &InstalledGame) -> GameHealthStatus {
     if game.has_eac && game.definition_id.as_deref() == Some("dbfz") && !dbfz_eac_bypass_ready {
         warnings.push("DBFZ offline EAC bypass binary is not created yet. Click 'Prepare EAC Bypass' for offline modding.".into());
     }
+    let mut has_case_conflict_mods_dir = false;
     if paks_exists {
         if let Ok(entries) = fs::read_dir(paks_path) {
             for entry in entries.flatten() {
                 if entry.path().is_dir() {
                     let name = entry.file_name().to_string_lossy().to_string();
                     if name.eq_ignore_ascii_case("~mods") && name != "~mods" {
+                        has_case_conflict_mods_dir = true;
                         warnings.push(format!(
                             "Case-conflicting '{}' folder found in Content/Paks alongside '~mods'. Linux filesystems are case-sensitive; Unreal Engine only loads lowercase '~mods'.",
                             name
@@ -1174,6 +1604,14 @@ pub fn inspect_game_health(game: &InstalledGame) -> GameHealthStatus {
             }
         }
     }
+
+    let same_filesystem_for_hardlink = match (
+        device_id_for_nearest_existing(mods_root),
+        device_id_for_nearest_existing(paks_path),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
 
     GameHealthStatus {
         game_id: game.id.clone(),
@@ -1186,9 +1624,67 @@ pub fn inspect_game_health(game: &InstalledGame) -> GameHealthStatus {
         asi_loader_installed,
         dbfz_eac_bypass_ready,
         sz_modlib_installed,
+        deploy_up_to_date: crate::mods::is_deploy_up_to_date(game, mods, deploy_mode),
+        same_filesystem_for_hardlink,
+        has_case_conflict_mods_dir,
         proton_launch_hint: game.proton_launch_hint.clone(),
         warnings,
         launch_plan,
+    }
+}
+
+/// Move files from any case-conflicting `~Mods`/`~MODS` directory in `Content/Paks` into `~mods`.
+pub fn fix_paks_mods_casing(game: &InstalledGame) -> Result<String, String> {
+    let paks_path = Path::new(&game.paks_dir);
+    if !paks_path.is_dir() {
+        return Err(format!("Paks directory not found: {}", paks_path.display()));
+    }
+    let target_mods = paks_path.join("~mods");
+    let mut fixed_dirs: Vec<String> = Vec::new();
+    let mut moved_files = 0usize;
+
+    let entries = fs::read_dir(paks_path)
+        .map_err(|e| format!("Failed reading {}: {}", paks_path.display(), e))?;
+    for entry in entries.flatten() {
+        let bad_dir = entry.path();
+        if !bad_dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.eq_ignore_ascii_case("~mods") && name != "~mods" {
+            fs::create_dir_all(&target_mods)
+                .map_err(|e| format!("Failed creating ~mods directory: {}", e))?;
+            for item in WalkDir::new(&bad_dir).into_iter().filter_map(|e| e.ok()) {
+                if !item.file_type().is_file() {
+                    continue;
+                }
+                if let Ok(rel) = item.path().strip_prefix(&bad_dir) {
+                    let dst = target_mods.join(rel);
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("Failed creating dir {}: {}", parent.display(), e))?;
+                    }
+                    if fs::rename(item.path(), &dst).is_err() {
+                        fs::copy(item.path(), &dst)
+                            .map_err(|e| format!("Failed copying {}: {}", item.path().display(), e))?;
+                    }
+                    moved_files += 1;
+                }
+            }
+            fs::remove_dir_all(&bad_dir)
+                .map_err(|e| format!("Failed removing '{}': {}", name, e))?;
+            fixed_dirs.push(name);
+        }
+    }
+
+    if fixed_dirs.is_empty() {
+        Ok("No case-conflicting ~mods folder found in Content/Paks.".to_string())
+    } else {
+        Ok(format!(
+            "Merged {} into ~mods ({} file(s) moved).",
+            fixed_dirs.join(", "),
+            moved_files
+        ))
     }
 }
 
@@ -1210,13 +1706,14 @@ pub fn prepare_dbfz_eac_bypass(game: &InstalledGame) -> Result<String, String> {
 }
 
 fn spawn_steam_applaunch(
+    game: &InstalledGame,
     app_id: &str,
     args: &[String],
     localconfig_synced: bool,
 ) -> Result<String, String> {
     let pass_cli_args = !args.is_empty() && !localconfig_synced;
 
-    if let Some((bin, prefix_args)) = find_steam_cli() {
+    if let Some((bin, prefix_args)) = find_steam_cli_for_game(game) {
         let mut cmd = clean_external_command(&bin);
         for p in &prefix_args {
             cmd.arg(p);
@@ -1269,8 +1766,9 @@ fn spawn_direct_proton(
     proton: &DetectedProton,
     forced_args: &[String],
     wine_dll_env: Option<&str>,
+    modded: bool,
 ) -> Result<String, String> {
-    let exe = resolve_target_executable(game, true, true)
+    let exe = resolve_target_executable(game, modded, true)
         .filter(|p| p.is_file())
         .ok_or_else(|| "Could not find game .exe for Direct Proton launch.".to_string())?;
     let compat_data = proton.compat_data.as_ref().ok_or_else(|| {
@@ -1286,34 +1784,72 @@ fn spawn_direct_proton(
         None
     };
 
-    let (mut cmd, runtime_label) = if let Some(ref sniper_entry) = sniper {
-        let mut c = clean_external_command(sniper_entry);
-        c.arg("--verb=waitforexitandrun")
-            .arg("--")
-            .arg(&proton.proton_bin)
-            .arg("waitforexitandrun")
-            .arg(&exe);
-        (c, format!("{} via Sniper", proton.name))
-    } else if let Some(ref umu_bin) = umu {
-        let mut c = clean_external_command(umu_bin);
-        c.arg(&exe);
-        if let Some(proton_dir) = proton.proton_bin.parent() {
-            c.env("PROTONPATH", proton_dir);
-        }
-        c.env("WINEPREFIX", compat_data.join("pfx"));
-        if let Some(ref aid) = game.steam_app_id {
-            c.env("GAMEID", format!("umu-{}", aid));
-        }
-        (c, format!("{} via umu-run", proton.name))
-    } else {
-        let mut c = clean_external_command(&proton.proton_bin);
-        c.arg("run").arg(&exe);
-        (c, proton.name.clone())
-    };
+    let (base_prog, mut base_args, runtime_label): (PathBuf, Vec<std::ffi::OsString>, String) =
+        if let Some(ref sniper_entry) = sniper {
+            (
+                sniper_entry.clone(),
+                vec![
+                    "--verb=waitforexitandrun".into(),
+                    "--".into(),
+                    proton.proton_bin.as_os_str().to_os_string(),
+                    "waitforexitandrun".into(),
+                    exe.as_os_str().to_os_string(),
+                ],
+                format!("{} via Sniper", proton.name),
+            )
+        } else if let Some(ref umu_bin) = umu {
+            (
+                umu_bin.clone(),
+                vec![exe.as_os_str().to_os_string()],
+                format!("{} via umu-run", proton.name),
+            )
+        } else {
+            (
+                proton.proton_bin.clone(),
+                vec!["run".into(), exe.as_os_str().to_os_string()],
+                proton.name.clone(),
+            )
+        };
 
     for a in forced_args {
-        cmd.arg(a);
+        base_args.push(a.into());
     }
+
+    let mut wrappers = Vec::new();
+    if game.use_gamemode {
+        if let Some(gm) = find_in_path("gamemoderun") {
+            wrappers.push(gm);
+        }
+    }
+    if game.use_mangohud {
+        if let Some(mh) = find_in_path("mangohud") {
+            wrappers.push(mh);
+        }
+    }
+    let mut cmd = if let Some(first_wrapper) = wrappers.first() {
+        let mut c = clean_external_command(first_wrapper);
+        for w in wrappers.iter().skip(1) {
+            c.arg(w);
+        }
+        c.arg(&base_prog);
+        c.args(&base_args);
+        c
+    } else {
+        let mut c = clean_external_command(&base_prog);
+        c.args(&base_args);
+        c
+    };
+
+    if sniper.is_none() && umu.is_some() {
+        if let Some(proton_dir) = proton.proton_bin.parent() {
+            cmd.env("PROTONPATH", proton_dir);
+        }
+        cmd.env("WINEPREFIX", compat_data.join("pfx"));
+        if let Some(ref aid) = game.steam_app_id {
+            cmd.env("GAMEID", format!("umu-{}", aid));
+        }
+    }
+
     if let Some(work_dir) = exe.parent() {
         cmd.current_dir(work_dir);
     }
@@ -1323,6 +1859,9 @@ fn spawn_direct_proton(
         cmd.env("STEAM_COMPAT_APP_ID", aid);
         cmd.env("SteamAppId", aid);
         cmd.env("SteamGameId", aid);
+    }
+    for (k, v) in parse_extra_env(&game.extra_env) {
+        cmd.env(k, v);
     }
     if let Some(dlls) = wine_dll_env {
         cmd.env("WINEDLLOVERRIDES", dlls);
@@ -1396,16 +1935,34 @@ pub fn launch_game(
     modded: bool,
     auto_deploy: bool,
 ) -> Result<String, String> {
-    if modded {
+    let hook_note = if modded {
         if auto_deploy && !is_deploy_up_to_date(game, mods, deploy_mode) {
             deploy_mods(game, mods, deploy_mode)?;
         }
+        String::new()
     } else {
         clean_deployed_mods(game)?;
+        if detect_hook_dlls(game).is_empty() {
+            String::new()
+        } else {
+            " (Note: hook DLLs in Binaries/Win64 may still load if Steam Launch Options are synced)"
+                .to_string()
+        }
+    };
+
+    if !modded
+        && !matches!(
+            game.launch_mode,
+            LaunchMode::DirectProton | LaunchMode::CustomCommand
+        )
+    {
         // Vanilla launch: clean Steam launch without forced mod args or DLL overrides
         if let Some(ref aid) = game.steam_app_id {
-            let detail = spawn_steam_applaunch(aid, &[], false)?;
-            return Ok(format!("Launched {} (Vanilla) via {}.", game.name, detail));
+            let detail = spawn_steam_applaunch(game, aid, &[], false)?;
+            return Ok(format!(
+                "Launched {} (Vanilla) via {}.{}",
+                game.name, detail, hook_note
+            ));
         }
     }
 
@@ -1451,25 +2008,43 @@ pub fn launch_game(
             ))
         }
         "direct-proton" => {
-            let proton = resolve_proton_for_game(game.steam_app_id.as_deref())
+            let proton = resolve_proton_for_game(
+                game.steam_app_id.as_deref(),
+                game.proton_override.as_deref(),
+            )
                 .ok_or_else(|| {
                     "No Steam Proton installation found for Direct Proton launch. Switch Launch Mode to 'Steam -applaunch' or install Proton in Steam.".to_string()
                 })?;
             let detail = spawn_direct_proton(
                 game,
                 &proton,
-                &plan.forced_args,
-                plan.wine_dll_overrides_env.as_deref(),
+                if modded { &plan.forced_args } else { &[] },
+                if modded {
+                    plan.wine_dll_overrides_env.as_deref()
+                } else {
+                    None
+                },
+                modded,
             )?;
-            Ok(format!("Launched {} (Modded) via {}.", game.name, detail))
+            Ok(format!(
+                "Launched {} ({}) via {}.{}",
+                game.name,
+                if modded { "Modded" } else { "Vanilla" },
+                detail,
+                hook_note
+            ))
         }
         "steam-applaunch" => {
             let aid = game
                 .steam_app_id
                 .as_deref()
                 .ok_or_else(|| "Missing Steam AppID for Steam launch.".to_string())?;
-            let detail =
-                spawn_steam_applaunch(aid, &plan.forced_args, plan.steam_localconfig_synced)?;
+            let detail = spawn_steam_applaunch(
+                game,
+                aid,
+                &plan.forced_args,
+                plan.steam_localconfig_synced,
+            )?;
             Ok(format!("Launched {} (Modded) via {}.", game.name, detail))
         }
         _ => {
@@ -1695,11 +2270,15 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let args = collect_forced_mod_args(&game);
         assert_eq!(args, vec!["-fileopenlog", "-dx11"]);
-        let line = build_steam_launch_options_line(&args, Some("dwmapi=n,b"));
+        let line = build_steam_launch_options_line(&args, Some("dwmapi=n,b"), false, false, &[]);
         assert_eq!(line, "WINEDLLOVERRIDES=\"dwmapi=n,b\" %command% -fileopenlog -dx11");
     }
 
@@ -1740,6 +2319,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let (detected, merged, env_val) = collect_effective_dll_overrides(&game);
@@ -1780,6 +2363,10 @@ mod tests {
             proton_launch_hint: Some("%command% -fileopenlog".into()),
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let plan = compute_modded_launch_plan(&game);
@@ -1820,6 +2407,10 @@ mod tests {
             proton_launch_hint: None,
             notes: None,
             last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
         };
 
         let plan = compute_modded_launch_plan(&game);
@@ -2006,5 +2597,189 @@ mod tests {
             Some("DW-Proton Latest")
         );
         assert_eq!(parse_compat_tool_mapping(vdf, "999999"), None);
+    }
+
+    #[test]
+    fn resolve_target_executable_prefers_standard_dbfz_binary_for_vanilla() {
+        let tmp = std::env::temp_dir().join(format!("unverum-dbfz-exe-{}", uuid::Uuid::new_v4()));
+        let bin_dir = tmp.join("RED/Binaries/Win64");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let std_exe = tmp.join("DBFighterZ.exe");
+        let eac_nop = bin_dir.join("RED-Win64-Shipping-eac-nop-loaded.exe");
+        fs::write(&std_exe, b"STD").unwrap();
+        fs::write(&eac_nop, b"NOP").unwrap();
+
+        let game = InstalledGame {
+            id: "dbfz".into(),
+            definition_id: Some("dbfz".into()),
+            name: "DRAGON BALL FighterZ".into(),
+            short_name: "DBFZ".into(),
+            engine: "UE4".into(),
+            install_dir: tmp.to_string_lossy().into(),
+            paks_dir: tmp.join("RED/Content/Paks").to_string_lossy().into(),
+            mods_deploy_dir: tmp.join("RED/Content/Paks/~mods").to_string_lossy().into(),
+            content_dir: tmp.join("RED/Content").to_string_lossy().into(),
+            binaries_dir: Some(bin_dir.to_string_lossy().into()),
+            executable_path: Some(std_exe.to_string_lossy().into()),
+            steam_app_id: Some("678950".into()),
+            gamebanana_id: Some(6246),
+            source: GameSource::Steam,
+            launch_mode: LaunchMode::DirectProton,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: true,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: false,
+            has_eac: true,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
+        };
+
+        assert_eq!(resolve_target_executable(&game, false, true), Some(std_exe));
+        assert_eq!(resolve_target_executable(&game, true, true), Some(eac_nop));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn find_matching_proton_selects_override_exact_and_normalized() {
+        let candidates = vec![
+            (
+                "Proton - Experimental".into(),
+                PathBuf::from("/p/exp/proton"),
+                PathBuf::from("/steam"),
+            ),
+            (
+                "GE-Proton9-25".into(),
+                PathBuf::from("/p/ge/proton"),
+                PathBuf::from("/steam"),
+            ),
+        ];
+        assert_eq!(
+            find_matching_proton(&candidates, "GE-Proton9-25").map(|c| c.0.as_str()),
+            Some("GE-Proton9-25")
+        );
+        assert_eq!(
+            find_matching_proton(&candidates, "proton experimental").map(|c| c.0.as_str()),
+            Some("Proton - Experimental")
+        );
+        assert!(find_matching_proton(&candidates, "NonExistent").is_none());
+    }
+
+    #[test]
+    fn parse_extra_env_and_steam_launch_options_support_wrappers_and_quotes() {
+        let env = parse_extra_env("PROTON_ENABLE_NVAPI=1 DXVK_HUD=\"fps,devinfo\" BAD_TOKEN MANGOHUD_CONFIG='font_size=24'");
+        assert_eq!(
+            env,
+            vec![
+                ("PROTON_ENABLE_NVAPI".into(), "1".into()),
+                ("DXVK_HUD".into(), "fps,devinfo".into()),
+                ("MANGOHUD_CONFIG".into(), "font_size=24".into()),
+            ]
+        );
+
+        let line = build_steam_launch_options_line(
+            &["-fileopenlog".into()],
+            Some("dwmapi=n,b"),
+            true,
+            true,
+            &env,
+        );
+        assert_eq!(
+            line,
+            "PROTON_ENABLE_NVAPI=1 DXVK_HUD=fps,devinfo MANGOHUD_CONFIG=font_size=24 WINEDLLOVERRIDES=\"dwmapi=n,b\" gamemoderun mangohud %command% -fileopenlog"
+        );
+
+        let merged = merge_steam_launch_options_with_opts(
+            "%command% -dx11",
+            &["-fileopenlog".into()],
+            &["dwmapi".into()],
+            true,
+            false,
+            &[("PROTON_ENABLE_NVAPI".into(), "1".into())],
+        );
+        assert!(merged.contains("PROTON_ENABLE_NVAPI=1"));
+        assert!(merged.contains("WINEDLLOVERRIDES=\"dwmapi=n,b\""));
+        assert!(merged.contains("gamemoderun %command%"));
+        assert!(merged.contains("-dx11 -fileopenlog"));
+    }
+
+    #[test]
+    fn converts_steamid64_to_account_id3_and_parses_most_recent_loginuser() {
+        assert_eq!(steamid64_to_account_id3(76561198012345678), Some(52079950));
+        assert_eq!(steamid64_to_account_id3(100), None);
+
+        let loginusers = r#""users"
+{
+	"76561198000000001"
+	{
+		"AccountName"		"alt_user"
+		"MostRecent"		"0"
+	}
+	"76561198012345678"
+	{
+		"AccountName"		"main_user"
+		"MostRecent"		"1"
+	}
+}
+"#;
+        assert_eq!(parse_most_recent_steam_account_id(loginusers), Some(52079950));
+    }
+
+    #[test]
+    fn fix_paks_mods_casing_merges_into_lowercase_tilde_mods() {
+        let tmp = std::env::temp_dir().join(format!("unverum-casefix-{}", uuid::Uuid::new_v4()));
+        let paks = tmp.join("Content/Paks");
+        fs::create_dir_all(paks.join("~Mods/Sub")).unwrap();
+        fs::write(paks.join("~Mods/Sub/Skin_9_P.pak"), b"PAK").unwrap();
+
+        let game = InstalledGame {
+            id: "ggst".into(),
+            definition_id: Some("ggst".into()),
+            name: "GGST".into(),
+            short_name: "GGST".into(),
+            engine: "UE4".into(),
+            install_dir: tmp.to_string_lossy().into(),
+            paks_dir: paks.to_string_lossy().into(),
+            mods_deploy_dir: paks.join("~mods").to_string_lossy().into(),
+            content_dir: tmp.join("Content").to_string_lossy().into(),
+            binaries_dir: None,
+            executable_path: None,
+            steam_app_id: None,
+            gamebanana_id: None,
+            source: GameSource::CustomDirectory,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: vec![],
+            required_dll_overrides: vec![],
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: false,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: false,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
+        };
+
+        let msg = fix_paks_mods_casing(&game).unwrap();
+        assert!(msg.contains("~Mods"));
+        assert!(!paks.join("~Mods").exists());
+        assert!(paks.join("~mods/Sub/Skin_9_P.pak").is_file());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

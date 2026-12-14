@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, Link2, Loader2 } from "lucide-react";
-import type { DeepLinkResolved, InstalledGame } from "../types";
+import type { DeepLinkResolved, GameBananaFile, InstalledGame } from "../types";
 import { formatBytes } from "../lib/themes";
 import { CustomSelect } from "./CustomSelect";
 
@@ -9,7 +9,7 @@ interface DeepLinkInstallModalProps {
   resolved: DeepLinkResolved | null;
   games: InstalledGame[];
   onClose: () => void;
-  onConfirmInstall: (gameId: string) => Promise<void>;
+  onConfirmInstall: (gameId: string, file: GameBananaFile) => Promise<void>;
 }
 
 export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
@@ -19,6 +19,7 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
   onConfirmInstall,
 }) => {
   const [selectedGameId, setSelectedGameId] = useState<string>("");
+  const [selectedFileId, setSelectedFileId] = useState<number>(0);
   const [installing, setInstalling] = useState(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -26,6 +27,7 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
   useEffect(() => {
     if (resolved) {
       setSelectedGameId(resolved.matchedGameId || games[0]?.id || "");
+      setSelectedFileId(resolved.matchedFile?.id ?? resolved.modSummary.files[0]?.id ?? 0);
     }
   }, [resolved, games]);
 
@@ -47,12 +49,17 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
   if (!resolved) return null;
 
   const { modSummary, matchedFile } = resolved;
+  const selectedFile =
+    modSummary.files.find((f) => f.id === selectedFileId) ??
+    matchedFile ??
+    modSummary.files[0] ??
+    null;
 
   const handleConfirm = async () => {
-    if (!selectedGameId) return;
+    if (!selectedGameId || !selectedFile) return;
     setInstalling(true);
     try {
-      await onConfirmInstall(selectedGameId);
+      await onConfirmInstall(selectedGameId, selectedFile);
       onClose();
     } finally {
       setInstalling(false);
@@ -99,13 +106,31 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
               <div className="text-xs text-[var(--text-muted)] mt-1">
                 {modSummary.author} · {modSummary.category}
               </div>
-              {matchedFile && (
+              {selectedFile && (
                 <div className="text-xs text-[var(--text-secondary)] mt-1.5 font-mono truncate tabular-nums">
-                  {matchedFile.fileName} ({formatBytes(matchedFile.fileSize)})
+                  {selectedFile.fileName} ({formatBytes(selectedFile.fileSize)})
                 </div>
               )}
             </div>
           </div>
+
+          {modSummary.files.length > 1 && (
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                File ({modSummary.files.length} available)
+              </label>
+              <CustomSelect
+                fullWidth
+                monospace
+                value={String(selectedFile?.id ?? selectedFileId)}
+                onChange={(v) => setSelectedFileId(Number(v))}
+                options={modSummary.files.map((f) => ({
+                  value: String(f.id),
+                  label: `${f.fileName} (${formatBytes(f.fileSize)})`,
+                }))}
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
@@ -137,7 +162,7 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
             Cancel
           </button>
           <button
-            disabled={!selectedGameId || !matchedFile || installing}
+            disabled={!selectedGameId || !selectedFile || installing}
             onClick={handleConfirm}
             className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white disabled:opacity-50 transition-[background-color,transform] duration-150 cursor-pointer"
           >

@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "build:appimage": "NO_STRIP=true tauri build --bundles appimage",
-    "bump": "bun scripts/bump.ts"
+    "bump": "bun scripts/bump.ts",
+    "release": "bun scripts/release.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

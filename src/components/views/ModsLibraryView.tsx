@@ -21,10 +21,22 @@ import {
   Tag,
   ArrowUpDown,
   Users,
+  RefreshCw,
+  Loader2,
+  Download,
 } from "lucide-react";
-import type { InstalledGame, ModConflict, ModItem } from "../../types";
+import type {
+  GameBananaFile,
+  GameBananaModSummary,
+  InstalledGame,
+  ModConflict,
+  ModItem,
+  ModUpdateInfo,
+} from "../../types";
 import { formatBytes, formatPriorityPrefix, formatSlotIndex } from "../../lib/themes";
 import { CustomSelect } from "../CustomSelect";
+import { ConfirmModal } from "../ConfirmModal";
+import { ModDetailModal } from "../ModDetailModal";
 
 interface ModsLibraryViewProps {
   activeGame: InstalledGame | null;
@@ -46,6 +58,12 @@ interface ModsLibraryViewProps {
   onImportFolder: () => Promise<void>;
   onOpenPath: (path: string) => void;
   onDeploy: () => Promise<void>;
+  onCheckUpdates: () => Promise<ModUpdateInfo[]>;
+  onUpdateModFile: (
+    mod: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId: string,
+  ) => Promise<void>;
   isDeploying: boolean;
 }
 
@@ -84,6 +102,8 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   onImportFolder,
   onOpenPath,
   onDeploy,
+  onCheckUpdates,
+  onUpdateModFile,
   isDeploying,
 }) => {
   const [search, setSearch] = useState("");
@@ -105,9 +125,19 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [showConflictsPanel, setShowConflictsPanel] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmDelete, setConfirmDelete] = useState<
+    { kind: "single"; mod: ModItem } | { kind: "bulk"; ids: string[] } | null
+  >(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updates, setUpdates] = useState<ModUpdateInfo[]>([]);
+  const [updatingModIds, setUpdatingModIds] = useState<Set<string>>(() => new Set());
+  const [installingFileIds, setInstallingFileIds] = useState<Set<number>>(() => new Set());
+  const [detailUpdate, setDetailUpdate] = useState<ModUpdateInfo | null>(null);
 
   useEffect(() => {
     setSelectedIds(new Set());
+    setUpdates([]);
+    setDetailUpdate(null);
   }, [activeGame?.id]);
 
   const conflictingModIds = useMemo(() => {
@@ -284,6 +314,40 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
     setTaggingModId(null);
   };
 
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const found = await onCheckUpdates();
+      setUpdates(found);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const runUpdate = async (
+    info: ModUpdateInfo,
+    file: GameBananaFile,
+    replaceModId = info.modId,
+  ) => {
+    setUpdatingModIds((prev) => new Set(prev).add(replaceModId));
+    setInstallingFileIds((prev) => new Set(prev).add(file.id));
+    try {
+      await onUpdateModFile(info.modSummary, file, replaceModId);
+      setUpdates((prev) => prev.filter((u) => u.modId !== info.modId));
+    } finally {
+      setUpdatingModIds((prev) => {
+        const next = new Set(prev);
+        next.delete(replaceModId);
+        return next;
+      });
+      setInstallingFileIds((prev) => {
+        const next = new Set(prev);
+        next.delete(file.id);
+        return next;
+      });
+    }
+  };
+
   const canReorder =
     sortBy === "priority" &&
     statusFilter === "all" &&
@@ -323,6 +387,18 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
           >
             <FolderPlus className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
             <span>Import folder</span>
+          </button>
+          <button
+            onClick={handleCheckUpdates}
+            disabled={checkingUpdates || mods.length === 0}
+            className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer disabled:opacity-50"
+          >
+            {checkingUpdates ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
+            ) : (
+              <RefreshCw className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+            )}
+            <span>{checkingUpdates ? "Checking" : "Check updates"}</span>
           </button>
           <button
             onClick={onDeploy}
@@ -479,10 +555,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
                     Disable selected
                   </button>
                   <button
-                    onClick={async () => {
-                      await onBulkDeleteMods(selectedArray);
-                      setSelectedIds(new Set());
-                    }}
+                    onClick={() => setConfirmDelete({ kind: "bulk", ids: selectedArray })}
                     className="h-7 px-2.5 rounded-md bg-[var(--bg-base)] hover:bg-[var(--danger)]/15 border border-[var(--danger)]/35 text-[var(--danger)] cursor-pointer"
                   >
                     Delete selected
@@ -518,6 +591,66 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Mod Updates Banner */}
+      {updates.length > 0 && (
+        <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--accent-indicator)]/40 overflow-hidden">
+          <div className="h-10 px-4 flex items-center justify-between text-xs font-medium text-[var(--accent-text)]">
+            <span className="flex items-center gap-2 tabular-nums">
+              <Download className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+              <span>
+                {updates.length} mod update{updates.length === 1 ? "" : "s"} available
+              </span>
+            </span>
+            <button
+              onClick={() => setUpdates([])}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+            >
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
+          <div className="px-4 pb-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
+            {updates.map((u) => {
+              const busy = updatingModIds.has(u.modId);
+              const singleFile = u.modSummary.files.length === 1;
+              return (
+                <div
+                  key={u.modId}
+                  className="text-xs flex items-center justify-between gap-3 bg-[var(--bg-base)] px-3 py-2 rounded-lg border border-[var(--border-subtle)]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--text-primary)] truncate">
+                      {u.modName}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      {u.modSummary.author} · {u.modSummary.files.length} file
+                      {u.modSummary.files.length === 1 ? "" : "s"}
+                    </div>
+                  </div>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (singleFile) {
+                        void runUpdate(u, u.modSummary.files[0]);
+                      } else {
+                        setDetailUpdate(u);
+                      }
+                    }}
+                    className="h-7 px-3 rounded-md bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white font-medium flex items-center gap-1.5 shrink-0 disabled:opacity-50 transition-colors duration-150 cursor-pointer"
+                  >
+                    {busy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    )}
+                    <span>{busy ? "Updating" : singleFile ? "Update" : "Choose file"}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Conflicts Banner */}
       {conflicts.length > 0 && (
@@ -874,7 +1007,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
 
                     <button
                       title="Delete"
-                      onClick={() => onDeleteMod(mod.id)}
+                      onClick={() => setConfirmDelete({ kind: "single", mod })}
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" strokeWidth={1.5} />
@@ -962,6 +1095,46 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
           })}
         </div>
       )}
+
+      <ModDetailModal
+        mod={detailUpdate?.modSummary ?? null}
+        installedMod={
+          detailUpdate ? (mods.find((m) => m.id === detailUpdate.modId) ?? null) : null
+        }
+        onClose={() => setDetailUpdate(null)}
+        onInstallFile={async (_mod, file, replaceModId) => {
+          if (!detailUpdate) return;
+          await runUpdate(detailUpdate, file, replaceModId ?? detailUpdate.modId);
+          setDetailUpdate(null);
+        }}
+        installingFileIds={installingFileIds}
+      />
+
+      <ConfirmModal
+        isOpen={confirmDelete !== null}
+        title={
+          confirmDelete?.kind === "bulk"
+            ? `Delete ${confirmDelete.ids.length} selected mod${confirmDelete.ids.length === 1 ? "" : "s"}?`
+            : "Delete mod?"
+        }
+        description={
+          confirmDelete?.kind === "bulk"
+            ? `Permanently delete ${confirmDelete.ids.length} selected mod${confirmDelete.ids.length === 1 ? "" : "s"} and their files from disk?`
+            : confirmDelete?.kind === "single"
+              ? `Permanently delete "${confirmDelete.mod.name}" and its files from disk?`
+              : ""
+        }
+        onConfirm={async () => {
+          if (!confirmDelete) return;
+          if (confirmDelete.kind === "single") {
+            await onDeleteMod(confirmDelete.mod.id);
+          } else {
+            await onBulkDeleteMods(confirmDelete.ids);
+            setSelectedIds(new Set());
+          }
+        }}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 };
