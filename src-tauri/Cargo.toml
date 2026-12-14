@@ -1,6 +1,6 @@
 [package]
 name = "unverum-linux"
-version = "1.0.0"
+version = "1.1.0"
 description = "Native Linux Unreal Engine mod manager inspired by Unverum and Deadlock Mod Manager"
 authors = ["Universal Will Launcher Contributors"]
 edition = "2021"
