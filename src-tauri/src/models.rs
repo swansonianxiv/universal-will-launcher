@@ -20,10 +20,11 @@ pub enum LaunchMode {
     CustomCommand,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum GameSource {
     Steam,
+    #[default]
     CustomDirectory,
 }
 
@@ -102,6 +103,45 @@ pub struct InstalledGame {
     pub use_mangohud: bool,
     #[serde(default)]
     pub extra_env: String,
+}
+
+impl Default for InstalledGame {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            definition_id: None,
+            name: String::new(),
+            short_name: String::new(),
+            engine: "UE4 / UE5".into(),
+            install_dir: String::new(),
+            paks_dir: String::new(),
+            mods_deploy_dir: String::new(),
+            content_dir: String::new(),
+            binaries_dir: None,
+            executable_path: None,
+            steam_app_id: None,
+            gamebanana_id: None,
+            source: GameSource::CustomDirectory,
+            launch_mode: LaunchMode::Auto,
+            force_mod_launch_options: true,
+            required_mod_args: Vec::new(),
+            required_dll_overrides: Vec::new(),
+            custom_launch_command: None,
+            launch_args: String::new(),
+            uses_sig: false,
+            uses_utoc: false,
+            supports_sz_modlib: false,
+            supports_ue4ss: false,
+            has_eac: false,
+            proton_launch_hint: None,
+            notes: None,
+            last_deployed_at: None,
+            proton_override: None,
+            use_gamemode: false,
+            use_mangohud: false,
+            extra_env: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,4 +432,118 @@ pub struct DeepLinkInstallPayload {
     pub model_type: String,
     pub mod_id: u64,
     pub file_id: Option<u64>,
+}
+
+fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSettingsPatch {
+    pub game_id: String,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub custom_launch_command: Option<Option<String>>,
+    #[serde(default)]
+    pub launch_args: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub gamebanana_id: Option<Option<u64>>,
+    #[serde(default)]
+    pub launch_mode: Option<LaunchMode>,
+    #[serde(default)]
+    pub force_mod_launch_options: Option<bool>,
+    #[serde(default)]
+    pub required_mod_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub required_dll_overrides: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub proton_override: Option<Option<String>>,
+    #[serde(default)]
+    pub use_gamemode: Option<bool>,
+    #[serde(default)]
+    pub use_mangohud: Option<bool>,
+    #[serde(default)]
+    pub extra_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLoadoutState {
+    pub game_id: String,
+    pub mods: Vec<ModItem>,
+    pub profiles: Vec<ModProfile>,
+    pub active_profile_id: Option<String>,
+    pub deploy_slots: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStateSnapshot {
+    pub games: Vec<InstalledGame>,
+    pub mods: Vec<ModItem>,
+    pub profiles: Vec<ModProfile>,
+    pub settings: AppSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_steam_roots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedGameResult {
+    pub game: InstalledGame,
+    pub library: LibraryStateSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledModResult {
+    pub mod_item: ModItem,
+    pub loadout: GameLoadoutState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedProfileResult {
+    pub profile: ModProfile,
+    pub loadout: GameLoadoutState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedProfileResult {
+    pub profile: ModProfile,
+    pub loadout: GameLoadoutState,
+    pub matched_count: usize,
+    pub missing_mods: Vec<String>,
+    pub missing_mod_details: Vec<MissingSharedMod>,
+    pub source_game_id: String,
+    pub game_mismatch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapPayload {
+    pub app_version: String,
+    pub catalog: Vec<GameDefinition>,
+    pub games: Vec<InstalledGame>,
+    pub mods: Vec<ModItem>,
+    pub profiles: Vec<ModProfile>,
+    pub settings: AppSettings,
+    pub deploy_slots: HashMap<String, String>,
+    pub protocol_status: ProtocolStatus,
+    pub detected_steam_roots: Vec<String>,
+    pub pending_deep_links: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLinkResolved {
+    pub payload: DeepLinkInstallPayload,
+    pub mod_summary: GameBananaModSummary,
+    pub matched_game_id: Option<String>,
+    pub matched_file: Option<GameBananaFile>,
 }

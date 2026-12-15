@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AddedGameResult,
   AppSettings,
   BootstrapPayload,
   CreatedProfileResult,
@@ -10,40 +11,29 @@ import type {
   GameBananaFile,
   GameBananaModSummary,
   GameHealthStatus,
+  GameLoadoutState,
+  GameSettingsPatch,
   ImportedProfileResult,
   InstalledGame,
-  LaunchMode,
+  InstalledModResult,
+  LibraryStateSnapshot,
   ModConflict,
-  ModItem,
-  ModProfile,
   ModUpdateInfo,
   ProtocolStatus,
 } from "../types";
 
 export const api = {
   getBootstrapState: () => invoke<BootstrapPayload>("get_bootstrap_state"),
-  scanGames: () => invoke<InstalledGame[]>("scan_games"),
+  scanGames: () => invoke<LibraryStateSnapshot>("scan_games"),
   addCustomGame: (params: {
     directory: string;
     definitionId?: string | null;
     customName?: string | null;
     gamebananaId?: number | null;
-  }) => invoke<InstalledGame>("add_custom_game", params),
-  removeGame: (gameId: string) => invoke<InstalledGame[]>("remove_game", { gameId }),
-  updateGameSettings: (params: {
-    gameId: string;
-    customLaunchCommand: string | null;
-    launchArgs: string;
-    gamebananaId: number | null;
-    launchMode?: LaunchMode;
-    forceModLaunchOptions?: boolean;
-    requiredModArgs?: string[];
-    requiredDllOverrides?: string[];
-    protonOverride?: string | null;
-    useGamemode?: boolean;
-    useMangohud?: boolean;
-    extraEnv?: string;
-  }) => invoke<InstalledGame>("update_game_settings", params),
+  }) => invoke<AddedGameResult>("add_custom_game", params),
+  removeGame: (gameId: string) => invoke<LibraryStateSnapshot>("remove_game", { gameId }),
+  updateGameSettings: (patch: GameSettingsPatch) =>
+    invoke<InstalledGame>("update_game_settings", { patch }),
 
   listAvailableProtons: () => invoke<string[]>("list_available_protons"),
   fixPaksModsCasing: (gameId: string) =>
@@ -60,25 +50,25 @@ export const api = {
     gameId: string;
     sourcePath: string;
     customName?: string | null;
-  }) => invoke<ModItem>("import_local_mod", params),
+  }) => invoke<InstalledModResult>("import_local_mod", params),
   toggleMod: (modId: string, enabled: boolean) =>
-    invoke<ModItem>("toggle_mod", { modId, enabled }),
+    invoke<GameLoadoutState>("toggle_mod", { modId, enabled }),
   toggleModPak: (modId: string, relativePath: string, enabled: boolean) =>
-    invoke<ModItem>("toggle_mod_pak", { modId, relativePath, enabled }),
+    invoke<GameLoadoutState>("toggle_mod_pak", { modId, relativePath, enabled }),
   reorderMods: (gameId: string, orderedModIds: string[]) =>
-    invoke<ModItem[]>("reorder_mods", { gameId, orderedModIds }),
+    invoke<GameLoadoutState>("reorder_mods", { gameId, orderedModIds }),
   renameMod: (modId: string, newName: string) =>
-    invoke<ModItem>("rename_mod", { modId, newName }),
+    invoke<GameLoadoutState>("rename_mod", { modId, newName }),
   updateModCategories: (
     modId: string,
     rootCategory: string | null,
     subCategory: string | null,
-  ) => invoke<ModItem>("update_mod_categories", { modId, rootCategory, subCategory }),
-  deleteMod: (modId: string) => invoke<ModItem[]>("delete_mod", { modId }),
+  ) => invoke<GameLoadoutState>("update_mod_categories", { modId, rootCategory, subCategory }),
+  deleteMod: (modId: string) => invoke<GameLoadoutState>("delete_mod", { modId }),
   bulkSetModsEnabled: (gameId: string, modIds: string[], enabled: boolean) =>
-    invoke<ModItem[]>("bulk_set_mods_enabled", { gameId, modIds, enabled }),
+    invoke<GameLoadoutState>("bulk_set_mods_enabled", { gameId, modIds, enabled }),
   bulkDeleteMods: (gameId: string, modIds: string[]) =>
-    invoke<ModItem[]>("bulk_delete_mods", { gameId, modIds }),
+    invoke<GameLoadoutState>("bulk_delete_mods", { gameId, modIds }),
 
   getModConflicts: (gameId: string) => invoke<ModConflict[]>("get_mod_conflicts", { gameId }),
   deployGameMods: (gameId: string) => invoke<DeployResult>("deploy_game_mods", { gameId }),
@@ -93,11 +83,11 @@ export const api = {
     sourceProfileId?: string | null;
   }) => invoke<CreatedProfileResult>("create_profile", params),
   switchProfile: (gameId: string, profileId: string) =>
-    invoke<ModItem[]>("switch_profile", { gameId, profileId }),
+    invoke<GameLoadoutState>("switch_profile", { gameId, profileId }),
   renameProfile: (profileId: string, name: string, description: string) =>
-    invoke<ModProfile>("rename_profile", { profileId, name, description }),
+    invoke<GameLoadoutState>("rename_profile", { profileId, name, description }),
   deleteProfile: (gameId: string, profileId: string) =>
-    invoke<string>("delete_profile", { gameId, profileId }),
+    invoke<GameLoadoutState>("delete_profile", { gameId, profileId }),
   exportProfileCode: (gameId: string, profileId: string) =>
     invoke<string>("export_profile_code", { gameId, profileId }),
   importProfileCode: (gameId: string, code: string) =>
@@ -134,7 +124,7 @@ export const api = {
     modSummary: GameBananaModSummary;
     file: GameBananaFile;
     replaceModId?: string | null;
-  }) => invoke<ModItem>("gb_download_and_install", params),
+  }) => invoke<InstalledModResult>("gb_download_and_install", params),
   checkModUpdates: (gameId: string) =>
     invoke<ModUpdateInfo[]>("check_mod_updates", { gameId }),
   resolveUnverumUri: (rawUri: string) =>

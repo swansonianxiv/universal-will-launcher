@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, Link2, Loader2 } from "lucide-react";
 import type { DeepLinkResolved, GameBananaFile, InstalledGame } from "../types";
-import { formatBytes } from "../lib/themes";
+import { formatBytes } from "../lib/format";
+import { useModalDialog } from "../lib/useModalDialog";
 import { CustomSelect } from "./CustomSelect";
 
 interface DeepLinkInstallModalProps {
@@ -21,8 +22,7 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
   const [selectedGameId, setSelectedGameId] = useState<string>("");
   const [selectedFileId, setSelectedFileId] = useState<number>(0);
   const [installing, setInstalling] = useState(false);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useModalDialog(resolved !== null, onClose);
 
   useEffect(() => {
     if (resolved) {
@@ -30,21 +30,6 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
       setSelectedFileId(resolved.matchedFile?.id ?? resolved.modSummary.files[0]?.id ?? 0);
     }
   }, [resolved, games]);
-
-  useEffect(() => {
-    if (!resolved) return;
-    const mainEl = document.querySelector("main");
-    const prevOverflow = mainEl?.style.overflowY ?? "";
-    if (mainEl) mainEl.style.overflowY = "hidden";
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      if (mainEl) mainEl.style.overflowY = prevOverflow;
-    };
-  }, [resolved]);
 
   if (!resolved) return null;
 

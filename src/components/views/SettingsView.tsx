@@ -9,55 +9,26 @@ import {
   Check,
   Save,
 } from "lucide-react";
-import type {
-  AppSettings,
-  DeployMode,
-  InstalledGame,
-  LaunchMode,
-  ProtocolStatus,
-} from "../../types";
+import type { DeployMode, LaunchMode } from "../../types";
 import { THEMES } from "../../lib/themes";
-import { api } from "../../lib/tauri";
+import { useApp } from "../../lib/AppContext";
 import { CustomSelect } from "../CustomSelect";
 
-interface SettingsViewProps {
-  settings: AppSettings;
-  activeGame: InstalledGame | null;
-  sameFilesystemForHardlink: boolean;
-  detectedSteamRoots: string[];
-  protocolStatus: ProtocolStatus | null;
-  onUpdateSettings: (next: AppSettings) => Promise<void>;
-  onUpdateGameSettings: (params: {
-    gameId: string;
-    customLaunchCommand: string | null;
-    launchArgs: string;
-    gamebananaId: number | null;
-    launchMode?: LaunchMode;
-    forceModLaunchOptions?: boolean;
-    requiredModArgs?: string[];
-    requiredDllOverrides?: string[];
-    protonOverride?: string | null;
-    useGamemode?: boolean;
-    useMangohud?: boolean;
-    extraEnv?: string;
-  }) => Promise<void>;
-  onRescanGames: () => Promise<void>;
-  onRegisterProtocol: () => Promise<void>;
-  onOpenPath: (path: string) => void;
-}
-
-export const SettingsView: React.FC<SettingsViewProps> = ({
-  settings,
-  activeGame,
-  sameFilesystemForHardlink,
-  detectedSteamRoots,
-  protocolStatus,
-  onUpdateSettings,
-  onUpdateGameSettings,
-  onRescanGames,
-  onRegisterProtocol,
-  onOpenPath,
-}) => {
+export const SettingsView: React.FC = () => {
+  const {
+    client,
+    settings,
+    activeGame,
+    health,
+    detectedSteamRoots,
+    protocolStatus,
+    updateSettings: onUpdateSettings,
+    updateGameSettings: onUpdateGameSettings,
+    rescanGames: onRescanGames,
+    registerProtocol: onRegisterProtocol,
+    openPath: onOpenPath,
+  } = useApp();
+  const sameFilesystemForHardlink = health?.sameFilesystemForHardlink ?? true;
   const [launchMode, setLaunchMode] = useState<LaunchMode>(activeGame?.launchMode ?? "auto");
   const [forceModOptions, setForceModOptions] = useState<boolean>(
     activeGame?.forceModLaunchOptions ?? true,
@@ -96,12 +67,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [activeGame]);
 
   useEffect(() => {
-    api.listAvailableProtons().then(setAvailableProtons).catch(() => {});
-  }, []);
+    client.listAvailableProtons().then(setAvailableProtons).catch(() => {});
+  }, [client]);
 
   useEffect(() => {
-    api.getModsStorageDir().then(setStorageDir).catch(() => {});
-  }, [settings.customModsDir]);
+    client.getModsStorageDir().then(setStorageDir).catch(() => {});
+  }, [client, settings.customModsDir]);
 
   const changeModsStorageDir = async () => {
     const dir = await open({

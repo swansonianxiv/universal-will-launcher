@@ -1,9 +1,44 @@
-use crate::models::{GameDefinition, GameSource, InstalledGame, LaunchMode};
+use crate::models::{GameDefinition, GameSource, InstalledGame};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub const SPARKING_ZERO_GB_ID: u64 = 21179;
+pub const SPARKING_ZERO_ZEROSPARK_CAT_ID: u64 = 33583;
+pub const SPARKING_ZERO_COLORZ_CAT_ID: u64 = 32453;
+
+/// Per-game shipping binary preferred over the bootstrapper stub when launching via Direct Proton.
+pub fn preferred_direct_proton_exe(def_id: Option<&str>) -> Option<&'static str> {
+    match def_id {
+        Some("ggst") => Some("GGST-Win64-Shipping.exe"),
+        _ => None,
+    }
+}
+
+/// Per-game offline EAC-bypass executable pair `(source_exe, bypass_exe)` inside `Binaries/Win64`.
+pub fn eac_bypass_executables(def_id: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match def_id {
+        Some("dbfz") => Some((
+            "RED-Win64-Shipping.exe",
+            "RED-Win64-Shipping-eac-nop-loaded.exe",
+        )),
+        _ => None,
+    }
+}
+
+/// Memoized static catalog of officially supported Unverum UE4/UE5 games.
+pub fn game_catalog() -> &'static [GameDefinition] {
+    static CATALOG: OnceLock<Vec<GameDefinition>> = OnceLock::new();
+    CATALOG.get_or_init(build_builtin_game_catalog)
+}
+
+/// Owned clone of the official game catalog for IPC payloads.
+pub fn builtin_game_catalog() -> Vec<GameDefinition> {
+    game_catalog().to_vec()
+}
 
 /// Complete catalog of officially supported Unverum UE4/UE5 games,
 /// verified against TekkaGB/Unverum's game definitions, launch requirements, and GameBanana IDs.
-pub fn builtin_game_catalog() -> Vec<GameDefinition> {
+fn build_builtin_game_catalog() -> Vec<GameDefinition> {
     vec![
         GameDefinition {
             id: "dbsz".into(),
@@ -370,19 +405,19 @@ pub fn truncate_short_name(name: &str, max_chars: usize) -> String {
     }
 }
 
-pub fn find_definition_by_id(id: &str) -> Option<GameDefinition> {
-    builtin_game_catalog().into_iter().find(|g| g.id == id)
+pub fn find_definition_by_id(id: &str) -> Option<&'static GameDefinition> {
+    game_catalog().iter().find(|g| g.id == id)
 }
 
-pub fn find_definition_by_steam_app_id(app_id: &str) -> Option<GameDefinition> {
-    builtin_game_catalog()
-        .into_iter()
+pub fn find_definition_by_steam_app_id(app_id: &str) -> Option<&'static GameDefinition> {
+    game_catalog()
+        .iter()
         .find(|g| g.steam_app_ids.iter().any(|s| s == app_id))
 }
 
-pub fn find_definition_by_gamebanana_id(gb_id: u64) -> Option<GameDefinition> {
-    builtin_game_catalog()
-        .into_iter()
+pub fn find_definition_by_gamebanana_id(gb_id: u64) -> Option<&'static GameDefinition> {
+    game_catalog()
+        .iter()
         .find(|g| g.gamebanana_id == Some(gb_id))
 }
 
@@ -507,56 +542,47 @@ pub fn build_installed_game(
         resolve_ue_structure(install_dir, def)?;
 
     let mods_deploy_dir = paks_dir.join("~mods");
+    let mut base = InstalledGame {
+        install_dir: install_dir.to_string_lossy().to_string(),
+        paks_dir: paks_dir.to_string_lossy().to_string(),
+        mods_deploy_dir: mods_deploy_dir.to_string_lossy().to_string(),
+        content_dir: content_dir.to_string_lossy().to_string(),
+        binaries_dir: binaries_dir.map(|p| p.to_string_lossy().to_string()),
+        executable_path: exe_path.map(|p| p.to_string_lossy().to_string()),
+        source,
+        ..InstalledGame::default()
+    };
 
     if let Some(d) = def {
-        Some(InstalledGame {
-            id: d.id.clone(),
-            definition_id: Some(d.id.clone()),
-            name: custom_name.unwrap_or_else(|| d.name.clone()),
-            short_name: d.short_name.clone(),
-            engine: d.engine.clone(),
-            install_dir: install_dir.to_string_lossy().to_string(),
-            paks_dir: paks_dir.to_string_lossy().to_string(),
-            mods_deploy_dir: mods_deploy_dir.to_string_lossy().to_string(),
-            content_dir: content_dir.to_string_lossy().to_string(),
-            binaries_dir: binaries_dir.map(|p| p.to_string_lossy().to_string()),
-            executable_path: exe_path.map(|p| p.to_string_lossy().to_string()),
-            steam_app_id: steam_app_id.or_else(|| d.steam_app_ids.first().cloned()),
-            gamebanana_id: custom_gamebanana_id.or(d.gamebanana_id),
-            source,
-            launch_mode: LaunchMode::Auto,
-            force_mod_launch_options: true,
-            required_mod_args: d.required_mod_args.clone(),
-            required_dll_overrides: d.required_dll_overrides.clone(),
-            custom_launch_command: None,
-            launch_args: String::new(),
-            uses_sig: d.uses_sig || detected_sig,
-            uses_utoc: d.uses_utoc || detected_utoc,
-            supports_sz_modlib: d.supports_sz_modlib,
-            supports_ue4ss: d.supports_ue4ss,
-            has_eac: d.has_eac,
-            proton_launch_hint: d.proton_launch_hint.clone(),
-            notes: d.notes.clone(),
-            last_deployed_at: None,
-            proton_override: None,
-            use_gamemode: false,
-            use_mangohud: false,
-            extra_env: String::new(),
-        })
+        base.id = d.id.clone();
+        base.definition_id = Some(d.id.clone());
+        base.name = custom_name.unwrap_or_else(|| d.name.clone());
+        base.short_name = d.short_name.clone();
+        base.engine = d.engine.clone();
+        base.steam_app_id = steam_app_id.or_else(|| d.steam_app_ids.first().cloned());
+        base.gamebanana_id = custom_gamebanana_id.or(d.gamebanana_id);
+        base.required_mod_args = d.required_mod_args.clone();
+        base.required_dll_overrides = d.required_dll_overrides.clone();
+        base.uses_sig = d.uses_sig || detected_sig;
+        base.uses_utoc = d.uses_utoc || detected_utoc;
+        base.supports_sz_modlib = d.supports_sz_modlib;
+        base.supports_ue4ss = d.supports_ue4ss;
+        base.has_eac = d.has_eac;
+        base.proton_launch_hint = d.proton_launch_hint.clone();
+        base.notes = d.notes.clone();
     } else {
         let dir_name = install_dir
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Custom UE Game".to_string());
-        let name = custom_name.unwrap_or_else(|| dir_name.clone());
-        let short_name = truncate_short_name(&name, 22);
+        let name = custom_name.unwrap_or(dir_name);
         let slug: String = name
             .to_lowercase()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
         let slug = slug.trim_matches('-').to_string();
-        let id = if let Some(ref app_id) = steam_app_id {
+        base.id = if let Some(ref app_id) = steam_app_id {
             format!("steam-{}", app_id)
         } else {
             format!(
@@ -568,47 +594,67 @@ pub fn build_installed_game(
                 }
             )
         };
+        base.short_name = truncate_short_name(&name, 22);
+        base.name = name;
+        base.engine = if detected_utoc {
+            "UE5 / UE4 IOStore".into()
+        } else {
+            "UE4 / UE5".into()
+        };
+        base.steam_app_id = steam_app_id;
+        base.gamebanana_id = custom_gamebanana_id;
+        base.required_mod_args = vec!["-fileopenlog".into()];
+        base.uses_sig = detected_sig;
+        base.uses_utoc = detected_utoc;
+        base.supports_ue4ss = true;
+        base.proton_launch_hint = Some("%command% -fileopenlog".into());
+        base.notes = Some(
+            "Auto-detected Unreal Engine directory. Automatically forces -fileopenlog when starting with mods.".into(),
+        );
+    }
 
-        Some(InstalledGame {
-            id,
-            definition_id: None,
-            name,
-            short_name,
-            engine: if detected_utoc {
-                "UE5 / UE4 IOStore".into()
-            } else {
-                "UE4 / UE5".into()
-            },
-            install_dir: install_dir.to_string_lossy().to_string(),
-            paks_dir: paks_dir.to_string_lossy().to_string(),
-            mods_deploy_dir: mods_deploy_dir.to_string_lossy().to_string(),
-            content_dir: content_dir.to_string_lossy().to_string(),
-            binaries_dir: binaries_dir.map(|p| p.to_string_lossy().to_string()),
-            executable_path: exe_path.map(|p| p.to_string_lossy().to_string()),
-            steam_app_id,
-            gamebanana_id: custom_gamebanana_id,
-            source,
-            launch_mode: LaunchMode::Auto,
-            force_mod_launch_options: true,
-            required_mod_args: vec!["-fileopenlog".into()],
-            required_dll_overrides: vec![],
-            custom_launch_command: None,
-            launch_args: String::new(),
-            uses_sig: detected_sig,
-            uses_utoc: detected_utoc,
-            supports_sz_modlib: false,
-            supports_ue4ss: true,
-            has_eac: false,
-            proton_launch_hint: Some("%command% -fileopenlog".into()),
-            notes: Some(
-                "Auto-detected Unreal Engine directory. Automatically forces -fileopenlog when starting with mods.".into(),
-            ),
-            last_deployed_at: None,
-            proton_override: None,
-            use_gamemode: false,
-            use_mangohud: false,
-            extra_env: String::new(),
-        })
+    Some(base)
+}
+
+/// Build an `InstalledGame` when the user selects a `Paks` directory directly.
+pub fn build_installed_game_from_paks_dir(
+    paks_dir: &Path,
+    def: Option<&GameDefinition>,
+    custom_name: Option<String>,
+    custom_gamebanana_id: Option<u64>,
+) -> InstalledGame {
+    let name = custom_name.unwrap_or_else(|| {
+        paks_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Custom UE Game".to_string())
+    });
+    InstalledGame {
+        id: format!("custom-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+        definition_id: def.map(|d| d.id.clone()),
+        short_name: truncate_short_name(&name, 22),
+        name,
+        engine: def.map(|d| d.engine.clone()).unwrap_or_else(|| "UE4 / UE5".into()),
+        install_dir: paks_dir.to_string_lossy().to_string(),
+        paks_dir: paks_dir.to_string_lossy().to_string(),
+        mods_deploy_dir: paks_dir.join("~mods").to_string_lossy().to_string(),
+        content_dir: paks_dir
+            .parent()
+            .unwrap_or(paks_dir)
+            .to_string_lossy()
+            .to_string(),
+        gamebanana_id: custom_gamebanana_id.or_else(|| def.and_then(|d| d.gamebanana_id)),
+        required_mod_args: def
+            .map(|d| d.required_mod_args.clone())
+            .unwrap_or_else(|| vec!["-fileopenlog".into()]),
+        required_dll_overrides: def
+            .map(|d| d.required_dll_overrides.clone())
+            .unwrap_or_default(),
+        uses_sig: true,
+        notes: Some("Configured directly from Paks folder.".into()),
+        ..InstalledGame::default()
     }
 }
 
@@ -623,5 +669,39 @@ mod tests {
         assert_eq!(truncated.chars().count(), 22);
         assert!(truncated.ends_with('…'));
         assert_eq!(truncate_short_name("Short", 22), "Short");
+    }
+
+    #[test]
+    fn resolves_ue_structure_and_builds_official_and_custom_games() {
+        let tmp = std::env::temp_dir().join(format!("unverum-ue-struct-{}", uuid::Uuid::new_v4()));
+        let game_root = tmp.join("MyCustomUE5");
+        let paks = game_root.join("ProjectX/Content/Paks");
+        let bin = game_root.join("ProjectX/Binaries/Win64");
+        std::fs::create_dir_all(&paks).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(paks.join("pakchunk0.sig"), b"SIG").unwrap();
+        std::fs::write(paks.join("pakchunk0.utoc"), b"UTOC").unwrap();
+        std::fs::write(bin.join("ProjectX-Win64-Shipping.exe"), b"EXE").unwrap();
+
+        let built = build_installed_game(
+            &game_root,
+            None,
+            Some("999999".into()),
+            GameSource::Steam,
+            None,
+            None,
+        )
+        .expect("should detect generic UE5 game");
+        assert_eq!(built.id, "steam-999999");
+        assert!(built.uses_sig);
+        assert!(built.uses_utoc);
+        assert_eq!(built.engine, "UE5 / UE4 IOStore");
+        assert!(built.executable_path.as_deref().unwrap().ends_with("ProjectX-Win64-Shipping.exe"));
+
+        // Direct Paks fallback uses the single unified factory
+        let from_paks = build_installed_game_from_paks_dir(&paks, None, None, Some(777));
+        assert_eq!(from_paks.gamebanana_id, Some(777));
+        assert!(from_paks.mods_deploy_dir.ends_with("~mods"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

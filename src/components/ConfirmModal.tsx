@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
+import { useModalDialog } from "../lib/useModalDialog";
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -20,26 +21,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancel,
 }) => {
   const [confirming, setConfirming] = useState(false);
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const mainEl = document.querySelector("main");
-    const prevOverflow = mainEl?.style.overflowY ?? "";
-    if (mainEl) mainEl.style.overflowY = "hidden";
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopImmediatePropagation();
-        onCancelRef.current();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      if (mainEl) mainEl.style.overflowY = prevOverflow;
-    };
-  }, [isOpen]);
+  useModalDialog(isOpen, onCancel);
 
   if (!isOpen) return null;
 

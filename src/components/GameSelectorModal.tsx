@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -11,6 +11,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import type { GameDefinition, InstalledGame } from "../types";
+import { useModalDialog } from "../lib/useModalDialog";
 import { CustomSelect } from "./CustomSelect";
 import { ConfirmModal } from "./ConfirmModal";
 
@@ -50,25 +51,12 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
   const [customGbId, setCustomGbId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [confirmRemoveGame, setConfirmRemoveGame] = useState<InstalledGame | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useModalDialog(isOpen, onClose);
 
   useEffect(() => {
     if (!isOpen) {
       setConfirmRemoveGame(null);
-      return;
     }
-    const mainEl = document.querySelector("main");
-    const prevOverflow = mainEl?.style.overflowY ?? "";
-    if (mainEl) mainEl.style.overflowY = "hidden";
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      if (mainEl) mainEl.style.overflowY = prevOverflow;
-    };
   }, [isOpen]);
 
   if (!isOpen) return null;

@@ -8,21 +8,8 @@ import {
   Loader2,
   Check,
 } from "lucide-react";
-import type { InstalledGame, ModProfile, NavTab } from "../types";
-
-interface TopBarProps {
-  activeTab: NavTab;
-  activeGame: InstalledGame | null;
-  profiles: ModProfile[];
-  activeProfileId: string | null;
-  onSwitchProfile: (profileId: string) => void;
-  onDeploy: () => void;
-  onLaunch: (modded: boolean) => void;
-  isDeploying: boolean;
-  isLaunching: boolean;
-  enabledModCount: number;
-  deployUpToDate?: boolean;
-}
+import type { NavTab } from "../types";
+import { useApp } from "../lib/AppContext";
 
 const TAB_TITLES: Record<NavTab, string> = {
   dashboard: "Dashboard",
@@ -33,19 +20,21 @@ const TAB_TITLES: Record<NavTab, string> = {
   settings: "Settings",
 };
 
-export const TopBar: React.FC<TopBarProps> = ({
-  activeTab,
-  activeGame,
-  profiles,
-  activeProfileId,
-  onSwitchProfile,
-  onDeploy,
-  onLaunch,
-  isDeploying,
-  isLaunching,
-  enabledModCount,
-  deployUpToDate,
-}) => {
+export const TopBar: React.FC = () => {
+  const {
+    activeTab,
+    activeGame,
+    activeGameProfiles: profiles,
+    activeProfileId,
+    switchProfile: onSwitchProfile,
+    deploy: onDeploy,
+    launch: onLaunch,
+    isDeploying,
+    isLaunching,
+    enabledModCount,
+    health,
+  } = useApp();
+  const deployUpToDate = health?.deployUpToDate;
   const [profileOpen, setProfileOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const needsBuild = deployUpToDate === false && enabledModCount > 0;

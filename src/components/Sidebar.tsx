@@ -9,33 +9,26 @@ import {
   Gamepad2,
   ChevronDown,
 } from "lucide-react";
-import type { InstalledGame, NavTab } from "../types";
+import type { NavTab } from "../types";
+import { useApp } from "../lib/AppContext";
 
-interface SidebarProps {
-  appVersion: string;
-  activeTab: NavTab;
-  onSelectTab: (tab: NavTab) => void;
-  activeGame: InstalledGame | null;
-  gamesCount: number;
-  onOpenGameSelector: () => void;
-  enabledModCount: number;
-  totalModCount: number;
-  conflictCount: number;
-  activeDownloadCount: number;
-}
-
-export const Sidebar: React.FC<SidebarProps> = ({
-  appVersion,
-  activeTab,
-  onSelectTab,
-  activeGame,
-  gamesCount,
-  onOpenGameSelector,
-  enabledModCount,
-  totalModCount,
-  conflictCount,
-  activeDownloadCount,
-}) => {
+export const Sidebar: React.FC = () => {
+  const {
+    appVersion,
+    activeTab,
+    setActiveTab: onSelectTab,
+    activeGame,
+    games,
+    setGameSelectorOpen,
+    enabledModCount,
+    activeGameMods,
+    conflicts,
+    activeDownloadCount,
+  } = useApp();
+  const gamesCount = games.length;
+  const totalModCount = activeGameMods.length;
+  const conflictCount = conflicts.length;
+  const onOpenGameSelector = () => setGameSelectorOpen(true);
   const navBtn = (
     tab: NavTab,
     label: string,

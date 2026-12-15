@@ -15,58 +15,37 @@ import {
   ExternalLink,
   Upload,
 } from "lucide-react";
-import type {
-  GameHealthStatus,
-  InstalledGame,
-  LaunchMode,
-  ModConflict,
-  ModItem,
-  ModProfile,
-  NavTab,
-} from "../../types";
-import { api } from "../../lib/tauri";
-import { formatBytes, formatSlotIndex } from "../../lib/themes";
+import type { LaunchMode } from "../../types";
+import { useApp } from "../../lib/AppContext";
+import { formatBytes, formatSlotIndex } from "../../lib/format";
 import { CustomSelect } from "../CustomSelect";
 
-interface DashboardViewProps {
-  activeGame: InstalledGame | null;
-  health: GameHealthStatus | null;
-  mods: ModItem[];
-  conflicts: ModConflict[];
-  profiles: ModProfile[];
-  activeProfileId: string | null;
-  lastDeployLogs: string[];
-  onOpenGameSelector: () => void;
-  onOpenPath: (path: string) => void;
-  onRescan: () => void;
-  onPrepareDbfzEac: () => Promise<void>;
-  onSyncSteamLaunchOptions: () => Promise<void>;
-  onFixPaksModsCasing: () => Promise<void>;
-  onInstallUe4ssArchive: () => Promise<void>;
-  onChangeLaunchMode: (mode: LaunchMode) => Promise<void>;
-  onNavigate: (tab: NavTab) => void;
-  onImportMod: () => void;
-}
-
-export const DashboardView: React.FC<DashboardViewProps> = ({
-  activeGame,
-  health,
-  mods,
-  conflicts,
-  profiles,
-  activeProfileId,
-  lastDeployLogs,
-  onOpenGameSelector,
-  onOpenPath,
-  onRescan,
-  onPrepareDbfzEac,
-  onSyncSteamLaunchOptions,
-  onFixPaksModsCasing,
-  onInstallUe4ssArchive,
-  onChangeLaunchMode,
-  onNavigate,
-  onImportMod,
-}) => {
+export const DashboardView: React.FC = () => {
+  const {
+    client,
+    activeGame,
+    health,
+    activeGameMods: mods,
+    conflicts,
+    activeGameProfiles: profiles,
+    activeProfileId,
+    lastDeployLogs,
+    setGameSelectorOpen,
+    openPath: onOpenPath,
+    rescanGames: onRescan,
+    prepareDbfzEac: onPrepareDbfzEac,
+    syncSteamLaunchOptions: onSyncSteamLaunchOptions,
+    fixPaksModsCasing: onFixPaksModsCasing,
+    installUe4ssArchive: onInstallUe4ssArchive,
+    updateGameSettings,
+    setActiveTab: onNavigate,
+    importArchive: onImportMod,
+  } = useApp();
+  const onOpenGameSelector = () => setGameSelectorOpen(true);
+  const onChangeLaunchMode = async (mode: LaunchMode) => {
+    if (!activeGame) return;
+    await updateGameSettings({ gameId: activeGame.id, launchMode: mode });
+  };
   const [copiedOpts, setCopiedOpts] = useState(false);
   const [patchingEac, setPatchingEac] = useState(false);
   const [syncingSteam, setSyncingSteam] = useState(false);
@@ -149,7 +128,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const handleLoadLaunchLog = async () => {
     setLoadingLog(true);
     try {
-      const text = await api.getLastLaunchLog();
+      const text = await client.getLastLaunchLog();
       setLaunchLog(text);
     } catch (e) {
       setLaunchLog(`Failed loading launch log: ${String(e)}`);
@@ -162,7 +141,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let currentLaunchLog = launchLog;
     if (currentLaunchLog === null) {
       try {
-        currentLaunchLog = await api.getLastLaunchLog();
+        currentLaunchLog = await client.getLastLaunchLog();
         setLaunchLog(currentLaunchLog);
       } catch {
         currentLaunchLog = "";

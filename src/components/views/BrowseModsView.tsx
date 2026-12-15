@@ -19,37 +19,35 @@ import {
   Link2,
 } from "lucide-react";
 import type {
-  AppSettings,
   GameBananaCategory,
   GameBananaFile,
   GameBananaModSummary,
-  InstalledGame,
   ModItem,
 } from "../../types";
-import { api } from "../../lib/tauri";
-import { formatCompactNumber, formatRelativeUnix } from "../../lib/themes";
+import { useApp } from "../../lib/AppContext";
+import { createLatestRequestGuard } from "../../lib/appStore";
+import { formatCompactNumber, formatRelativeUnix } from "../../lib/format";
 import { ModDetailModal } from "../ModDetailModal";
 import { CustomSelect } from "../CustomSelect";
 
-interface BrowseModsViewProps {
-  activeGame: InstalledGame | null;
-  installedMods: ModItem[];
-  settings: AppSettings;
-  onInstallFile: (
+export const BrowseModsView: React.FC = () => {
+  const {
+    client,
+    activeGame,
+    activeGameMods: installedMods,
+    settings,
+    installGameBananaFile,
+    updateGameSettings,
+  } = useApp();
+  const onInstallFile = (
     mod: GameBananaModSummary,
     file: GameBananaFile,
     replaceModId?: string,
-  ) => Promise<void>;
-  onUpdateGameBananaId: (gbId: number) => Promise<void>;
-}
-
-export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
-  activeGame,
-  installedMods,
-  settings,
-  onInstallFile,
-  onUpdateGameBananaId,
-}) => {
+  ) => installGameBananaFile(mod, file, undefined, replaceModId);
+  const onUpdateGameBananaId = async (gbId: number) => {
+    if (!activeGame) return;
+    await updateGameSettings({ gameId: activeGame.id, gamebananaId: gbId });
+  };
   const [modelType, setModelType] = useState<"Mod" | "Wip" | "Sound">("Mod");
   const [sort, setSort] = useState<"recent" | "popular" | "likes" | "featured" | "newest">(
     "recent",
@@ -80,9 +78,9 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   const [installingFileIds, setInstallingFileIds] = useState<Set<number>>(() => new Set());
   const [manualGbId, setManualGbId] = useState("");
 
-  const catsReqRef = useRef(0);
-  const subCountsReqRef = useRef(0);
-  const feedReqRef = useRef(0);
+  const catsGuardRef = useRef(createLatestRequestGuard());
+  const subCountsGuardRef = useRef(createLatestRequestGuard());
+  const feedGuardRef = useRef(createLatestRequestGuard());
   const avgLoadMsRef = useRef(1800);
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadEtaSec, setLoadEtaSec] = useState<number | null>(null);
@@ -117,7 +115,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   }, [isBusyLoading]);
 
   const gbId = activeGame?.gamebananaId ?? null;
-  const isSparkingZero = gbId === 21179;
+  const isSparkingZero = Boolean(activeGame?.supportsSzModlib);
 
   useEffect(() => {
     setPage(1);
@@ -132,38 +130,38 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
   const loadCategories = useCallback(async () => {
     if (!gbId) return;
-    const reqId = ++catsReqRef.current;
+    const isLatest = catsGuardRef.current.next();
     setLoadingCats(true);
     try {
-      const cats = await api.gbFetchCategories(gbId, modelType);
-      if (reqId === catsReqRef.current) {
+      const cats = await client.gbFetchCategories(gbId, modelType);
+      if (isLatest()) {
         setAllCategories(cats);
       }
     } catch {
-      if (reqId === catsReqRef.current) {
+      if (isLatest()) {
         setAllCategories([]);
       }
     } finally {
-      if (reqId === catsReqRef.current) {
+      if (isLatest()) {
         setLoadingCats(false);
       }
     }
-  }, [gbId, modelType]);
+  }, [client, gbId, modelType]);
 
   useEffect(() => {
     loadCategories();
   }, [loadCategories]);
 
   useEffect(() => {
-    const reqId = ++subCountsReqRef.current;
+    const isLatest = subCountsGuardRef.current.next();
     if (!rootCategoryId) {
       setSubCategoryCounts({});
       return;
     }
-    api
+    client
       .gbFetchSubcategoryCounts(modelType, rootCategoryId)
       .then((counts) => {
-        if (reqId !== subCountsReqRef.current) return;
+        if (!isLatest()) return;
         const parsed: Record<number, number> = {};
         for (const [k, v] of Object.entries(counts)) {
           parsed[Number(k)] = v;
@@ -171,11 +169,11 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         setSubCategoryCounts(parsed);
       })
       .catch(() => {
-        if (reqId === subCountsReqRef.current) {
+        if (isLatest()) {
           setSubCategoryCounts({});
         }
       });
-  }, [rootCategoryId, modelType]);
+  }, [client, rootCategoryId, modelType]);
 
   const rootCategories = useMemo(
     () => allCategories.filter((c) => c.parentId === 0),
@@ -221,12 +219,12 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
 
   const loadFeed = useCallback(async () => {
     if (!gbId) return;
-    const reqId = ++feedReqRef.current;
+    const isLatest = feedGuardRef.current.next();
     const startedAt = performance.now();
     setLoading(true);
     setError(null);
     try {
-      const res = await api.gbFetchFeed({
+      const res = await client.gbFetchFeed({
         gamebananaId: gbId,
         modelType,
         sort,
@@ -239,7 +237,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         hideZerospark: isSparkingZero ? hideZerospark : false,
         hideColorz: isSparkingZero ? hideColorz : false,
       });
-      if (reqId === feedReqRef.current) {
+      if (isLatest()) {
         const elapsed = performance.now() - startedAt;
         avgLoadMsRef.current = Math.min(
           10000,
@@ -250,15 +248,16 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
         setTotalRecords(res.totalRecords);
       }
     } catch (e) {
-      if (reqId === feedReqRef.current) {
+      if (isLatest()) {
         setError(String(e));
       }
     } finally {
-      if (reqId === feedReqRef.current) {
+      if (isLatest()) {
         setLoading(false);
       }
     }
   }, [
+    client,
     gbId,
     modelType,
     sort,
@@ -378,7 +377,7 @@ export const BrowseModsView: React.FC<BrowseModsViewProps> = ({
   };
 
   const handleRefreshAll = async () => {
-    await api.gbClearCache();
+    await client.gbClearCache();
     await loadCategories();
     await loadFeed();
   };

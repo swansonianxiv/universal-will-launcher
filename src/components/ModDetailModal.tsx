@@ -15,7 +15,8 @@ import {
   Loader2,
 } from "lucide-react";
 import type { GameBananaFile, GameBananaModSummary, ModItem } from "../types";
-import { formatBytes, formatCompactNumber, formatRelativeUnix } from "../lib/themes";
+import { formatBytes, formatCompactNumber, formatRelativeUnix } from "../lib/format";
+import { useModalDialog } from "../lib/useModalDialog";
 
 interface ModDetailModalProps {
   mod: GameBananaModSummary | null;
@@ -110,8 +111,6 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   const [imgLoading, setImgLoading] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   const images = mod
     ? mod.screenshots.length > 0
@@ -123,6 +122,8 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   const safeIdx = imgIdx < images.length ? imgIdx : 0;
   const currentImgUrl = images[safeIdx] ?? null;
 
+  useModalDialog(mod !== null, onClose);
+
   // Reset carousel and focus only when switching to a different mod (not when parent re-renders)
   useEffect(() => {
     if (!mod) return;
@@ -133,16 +134,8 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
     }
     dialogRef.current?.focus();
 
-    const mainEl = document.querySelector("main");
-    const prevOverflow = mainEl?.style.overflowY ?? "";
-    if (mainEl) {
-      mainEl.style.overflowY = "hidden";
-    }
-
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onCloseRef.current();
-      } else if (e.key === "ArrowLeft" && images.length > 1) {
+      if (e.key === "ArrowLeft" && images.length > 1) {
         e.preventDefault();
         setImgLoading(true);
         setImgIdx((i) => (i - 1 + images.length) % images.length);
@@ -156,9 +149,6 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      if (mainEl) {
-        mainEl.style.overflowY = prevOverflow;
-      }
     };
   }, [mod?.id, mod?.modelType, images.length]);
 

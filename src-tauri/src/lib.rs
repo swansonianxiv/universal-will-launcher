@@ -1,6 +1,8 @@
 mod commands;
+mod desktop;
 mod gamebanana;
 mod games;
+mod host_env;
 mod launcher;
 mod models;
 mod mods;

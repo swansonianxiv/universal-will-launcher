@@ -206,6 +206,7 @@ export interface BootstrapPayload {
   mods: ModItem[];
   profiles: ModProfile[];
   settings: AppSettings;
+  deploySlots: Record<string, string>;
   protocolStatus: ProtocolStatus;
   detectedSteamRoots: string[];
   pendingDeepLinks: string[];
@@ -292,9 +293,50 @@ export interface DeepLinkResolved {
   matchedFile: GameBananaFile | null;
 }
 
+export interface GameSettingsPatch {
+  gameId: string;
+  customLaunchCommand?: string | null;
+  launchArgs?: string;
+  gamebananaId?: number | null;
+  launchMode?: LaunchMode;
+  forceModLaunchOptions?: boolean;
+  requiredModArgs?: string[];
+  requiredDllOverrides?: string[];
+  protonOverride?: string | null;
+  useGamemode?: boolean;
+  useMangohud?: boolean;
+  extraEnv?: string;
+}
+
+export interface GameLoadoutState {
+  gameId: string;
+  mods: ModItem[];
+  profiles: ModProfile[];
+  activeProfileId: string | null;
+  deploySlots: Record<string, string>;
+}
+
+export interface LibraryStateSnapshot {
+  games: InstalledGame[];
+  mods: ModItem[];
+  profiles: ModProfile[];
+  settings: AppSettings;
+  detectedSteamRoots?: string[];
+}
+
+export interface AddedGameResult {
+  game: InstalledGame;
+  library: LibraryStateSnapshot;
+}
+
+export interface InstalledModResult {
+  modItem: ModItem;
+  loadout: GameLoadoutState;
+}
+
 export interface CreatedProfileResult {
   profile: ModProfile;
-  mods: ModItem[];
+  loadout: GameLoadoutState;
 }
 
 export interface ModUpdateInfo {
@@ -314,7 +356,7 @@ export interface MissingSharedMod {
 
 export interface ImportedProfileResult {
   profile: ModProfile;
-  mods: ModItem[];
+  loadout: GameLoadoutState;
   matchedCount: number;
   missingMods: string[];
   missingModDetails: MissingSharedMod[];

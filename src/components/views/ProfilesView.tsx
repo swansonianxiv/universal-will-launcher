@@ -11,44 +11,23 @@ import {
   AlertTriangle,
   Loader2,
 } from "lucide-react";
-import type {
-  ImportedProfileResult,
-  InstalledGame,
-  MissingSharedMod,
-  ModProfile,
-} from "../../types";
+import type { ImportedProfileResult, MissingSharedMod, ModProfile } from "../../types";
+import { useApp } from "../../lib/AppContext";
 import { ConfirmModal } from "../ConfirmModal";
 
-interface ProfilesViewProps {
-  activeGame: InstalledGame | null;
-  profiles: ModProfile[];
-  activeProfileId: string | null;
-  onCreateProfile: (
-    name: string,
-    description: string,
-    copyFromCurrent: boolean,
-    sourceProfileId?: string | null,
-  ) => Promise<void>;
-  onSwitchProfile: (profileId: string) => Promise<void>;
-  onRenameProfile: (profileId: string, name: string, description: string) => Promise<void>;
-  onDeleteProfile: (profileId: string) => Promise<void>;
-  onExportProfileCode: (profileId: string) => Promise<void>;
-  onImportProfileCode: (code: string) => Promise<ImportedProfileResult | undefined>;
-  onDownloadMissingMods: (profileId: string, items: MissingSharedMod[]) => Promise<number[]>;
-}
-
-export const ProfilesView: React.FC<ProfilesViewProps> = ({
-  activeGame,
-  profiles,
-  activeProfileId,
-  onCreateProfile,
-  onSwitchProfile,
-  onRenameProfile,
-  onDeleteProfile,
-  onExportProfileCode,
-  onImportProfileCode,
-  onDownloadMissingMods,
-}) => {
+export const ProfilesView: React.FC = () => {
+  const {
+    activeGame,
+    activeGameProfiles: profiles,
+    activeProfileId,
+    createProfile: onCreateProfile,
+    switchProfile: onSwitchProfile,
+    renameProfile: onRenameProfile,
+    deleteProfile: onDeleteProfile,
+    exportProfileCode: onExportProfileCode,
+    importProfileCode: onImportProfileCode,
+    downloadMissingProfileMods: onDownloadMissingMods,
+  } = useApp();
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importCode, setImportCode] = useState("");

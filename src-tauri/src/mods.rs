@@ -1,51 +1,25 @@
-use crate::launcher::{clean_external_command, find_bundled_or_path};
-use crate::models::{
-    DeployMode, DeployResult, InstalledGame, ModConflict, ModItem, PakFileEntry,
-};
+mod archives;
+mod pak_index;
+
+pub use archives::{extract_archive_raw, extract_or_import_source};
+pub use pak_index::detect_conflicts;
+
+use archives::find_companion_file;
+#[cfg(test)]
+use archives::{find_7z_binary, verify_staged_tree};
+#[cfg(test)]
+use crate::host_env::find_bundled_or_path;
+#[cfg(test)]
+use pak_index::read_pak_asset_paths;
+use crate::models::{DeployMode, DeployResult, InstalledGame, ModItem, PakFileEntry};
 use chrono::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use walkdir::WalkDir;
-
-/// Find a companion file (e.g. `.sig`, `.utoc`, `.ucas`) with the same stem,
-/// checking exact lowercase first and then case-insensitively on Linux filesystems.
-fn find_companion_file(base_file: &Path, target_ext: &str) -> Option<PathBuf> {
-    let direct = base_file.with_extension(target_ext);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let parent = base_file.parent()?;
-    let stem = base_file.file_stem()?.to_string_lossy();
-    let entries = fs::read_dir(parent).ok()?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_file() {
-            continue;
-        }
-        let ext_ok = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case(target_ext))
-            .unwrap_or(false);
-        if !ext_ok {
-            continue;
-        }
-        let stem_ok = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.eq_ignore_ascii_case(&stem))
-            .unwrap_or(false);
-        if stem_ok {
-            return Some(p);
-        }
-    }
-    None
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnverumModJson {
@@ -122,364 +96,221 @@ pub fn unique_mod_destination_in(base_dir: &Path, preferred_name: &str) -> (Stri
     (candidate_name, candidate_path)
 }
 
-fn is_archive_path(path: &Path) -> bool {
-    let fname_lower = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    fname_lower.ends_with(".zip")
-        || fname_lower.ends_with(".7z")
-        || fname_lower.ends_with(".rar")
-        || fname_lower.ends_with(".tar.gz")
-        || fname_lower.ends_with(".tgz")
-        || fname_lower.ends_with(".tar.xz")
-        || fname_lower.ends_with(".tar.zst")
-        || fname_lower.ends_with(".tar.bz2")
-        || fname_lower.ends_with(".tar")
+pub fn write_mod_metadata_json(dest_dir: &Path, meta: &UnverumModJson) {
+    let path = dest_dir.join("mod.json");
+    if let Ok(json) = serde_json::to_string_pretty(meta) {
+        let _ = fs::write(path, json);
+    }
 }
 
-fn has_recognizable_mod_files(dir: &Path) -> bool {
-    for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
-        if entry.file_type().is_dir() {
-            let dname = entry.file_name().to_string_lossy().to_lowercase();
-            if dname.ends_with("ue4ss") || dname.ends_with("logicmods") {
-                return true;
-            }
+/// Update only the category fields in a mod folder's `mod.json` on disk.
+pub fn update_mod_json_categories(
+    folder_path: &Path,
+    combined: Option<String>,
+    root: Option<String>,
+    sub: Option<String>,
+) {
+    let mod_json_path = folder_path.join("mod.json");
+    let mut disk_meta: UnverumModJson = fs::read_to_string(&mod_json_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    disk_meta.cat = combined;
+    disk_meta.root_cat = root;
+    disk_meta.sub_cat = sub;
+    write_mod_metadata_json(folder_path, &disk_meta);
+}
+
+/// Safely remove mod directories only if their canonical path resides strictly inside `base_root`.
+pub fn safe_remove_mod_dirs_within(paths: &[PathBuf], base_root: &Path) {
+    let Ok(canon_root) = fs::canonicalize(base_root) else {
+        return;
+    };
+    for p in paths {
+        if !p.is_dir() {
             continue;
         }
-        let ext = entry
-            .path()
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .unwrap_or_default();
-        if matches!(
-            ext.as_str(),
-            "pak" | "uplugin" | "usm" | "mp4" | "bmp" | "awb" | "dll" | "asi"
-        ) {
-            return true;
-        }
-        if ext == "json" && !entry.file_name().to_string_lossy().eq_ignore_ascii_case("mod.json") {
-            if let Ok(text) = fs::read_to_string(entry.path()) {
-                if text.contains("ZeroSparkVersion") || text.contains("presetName") {
-                    return true;
-                }
+        if let Ok(canon_target) = fs::canonicalize(p) {
+            if canon_target != canon_root && canon_target.starts_with(&canon_root) {
+                let _ = fs::remove_dir_all(&canon_target);
             }
         }
     }
-    false
 }
 
-/// Extract a supported archive (.zip, .7z, .rar, .tar.*) safely into `dest_dir` without mod-content validation.
-pub fn extract_archive_raw(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let fname_lower = archive_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if fname_lower.ends_with(".tar.gz")
-        || fname_lower.ends_with(".tgz")
-        || fname_lower.ends_with(".tar.xz")
-        || fname_lower.ends_with(".tar.zst")
-        || fname_lower.ends_with(".tar.bz2")
-        || fname_lower.ends_with(".tar")
+/// Preserve user-managed fields (name, priority, enabled, custom categories, disabled paks)
+/// when replacing an installed mod in place with an updated archive.
+pub fn preserve_mod_fields_on_replace(
+    existing: &ModItem,
+    mut replaced: ModItem,
+    date_updated: u64,
+) -> ModItem {
+    replaced.id = existing.id.clone();
+    replaced.priority = existing.priority;
+    replaced.enabled = existing.enabled;
+    replaced.name = existing.name.clone();
+    if existing
+        .root_category
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
     {
-        return extract_with_tar(archive_path, dest_dir);
+        replaced.root_category = existing.root_category.clone();
+        replaced.sub_category = existing.sub_category.clone();
+        replaced.category = existing.category.clone();
+    } else if existing
+        .sub_category
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        replaced.sub_category = existing.sub_category.clone();
     }
-    let ext = archive_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "zip" => extract_safely_via_staging(dest_dir, |stage| extract_zip(archive_path, stage)),
-        "7z" => extract_with_7z(archive_path, dest_dir),
-        "rar" => extract_rar(archive_path, dest_dir),
-        _ => Err(format!(
-            "Unsupported archive format '.{}'. Supported formats: .zip, .7z, .rar, .tar.*",
-            ext
-        )),
+    replaced.installed_at = existing.installed_at.clone();
+    replaced.updated_at = Some(Utc::now().to_rfc3339());
+    replaced.gamebanana_date_updated = Some(date_updated);
+
+    let disabled_paks: HashSet<&str> = existing
+        .paks
+        .iter()
+        .filter(|p| !p.enabled)
+        .map(|p| p.relative_path.as_str())
+        .collect();
+    for pak in &mut replaced.paks {
+        if disabled_paks.contains(pak.relative_path.as_str()) {
+            pak.enabled = false;
+        }
     }
+    replaced
 }
 
-fn extract_archive_with_unwrap(archive_path: &Path, dest_dir: &Path, depth: u8) -> Result<(), String> {
-    extract_archive_raw(archive_path, dest_dir)?;
-    if has_recognizable_mod_files(dest_dir) {
-        return Ok(());
+/// Atomically swap a staged update directory into an existing mod's folder, preserving both
+/// on-disk `mod.json` custom categories and `ModItem` user state.
+pub fn replace_mod_folder_and_preserve_state(
+    existing: &ModItem,
+    staged_dir: &Path,
+    mods_root: &Path,
+    mut meta: UnverumModJson,
+    date_updated: u64,
+) -> Result<ModItem, String> {
+    // Keep user's custom categories in mod.json on disk too so re-inspection matches state.json.
+    if existing
+        .root_category
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        meta.root_cat = existing.root_category.clone();
+        meta.sub_cat = existing.sub_category.clone();
+        meta.cat = existing.category.clone();
+    } else if existing
+        .sub_category
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        meta.sub_cat = existing.sub_category.clone();
     }
-    if depth == 0 {
-        let inner_archives: Vec<PathBuf> = WalkDir::new(dest_dir)
+    write_mod_metadata_json(staged_dir, &meta);
+
+    let canon_root = fs::canonicalize(mods_root)
+        .map_err(|e| format!("Failed resolving mods root {}: {}", mods_root.display(), e))?;
+    let target_path = PathBuf::from(&existing.folder_path);
+    let (final_folder_name, final_dest) = if target_path.is_dir() {
+        let canon_target = fs::canonicalize(&target_path)
+            .map_err(|e| format!("Failed resolving existing mod dir: {}", e))?;
+        if canon_target == canon_root || !canon_target.starts_with(&canon_root) {
+            let _ = fs::remove_dir_all(staged_dir);
+            return Err("Refusing to replace mod directory outside mods storage root".into());
+        }
+        let backup_path = target_path.with_file_name(format!(
+            ".replace-bak-{}",
+            &uuid::Uuid::new_v4().to_string()[..8]
+        ));
+        fs::rename(&canon_target, &backup_path)
+            .map_err(|e| format!("Failed backing up existing mod folder: {}", e))?;
+        if let Err(err) = fs::rename(staged_dir, &canon_target) {
+            let _ = fs::rename(&backup_path, &canon_target);
+            let _ = fs::remove_dir_all(staged_dir);
+            return Err(format!("Failed moving updated mod into place: {}", err));
+        }
+        let _ = fs::remove_dir_all(&backup_path);
+        (existing.folder_name.clone(), canon_target)
+    } else {
+        let (fname, dest) =
+            unique_mod_destination_in(&mods_root.join(&existing.game_id), &existing.name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).ok();
+        }
+        fs::rename(staged_dir, &dest)
+            .map_err(|e| format!("Failed placing updated mod folder: {}", e))?;
+        (fname, dest)
+    };
+
+    let replaced = inspect_mod_folder(
+        &existing.game_id,
+        &final_folder_name,
+        &final_dest,
+        existing.priority,
+        Some(existing.name.clone()),
+        Some(meta),
+    );
+    Ok(preserve_mod_fields_on_replace(
+        existing,
+        replaced,
+        date_updated,
+    ))
+}
+
+fn unwrap_ue4ss_staging_root(staging_dir: &Path) -> PathBuf {
+    let entries: Vec<PathBuf> = fs::read_dir(staging_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    if entries.len() == 1 && entries[0].is_dir() {
+        let candidate = &entries[0];
+        let has_marker = fs::read_dir(candidate)
+            .ok()
             .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file() && is_archive_path(e.path()))
-            .map(|e| e.into_path())
-            .collect();
-        if inner_archives.len() == 1 {
-            let inner = &inner_archives[0];
-            let inner_name = inner
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "inner.zip".into());
-            let tmp_inner = dest_dir
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(format!(".uwl-inner-{}-{}", &uuid::Uuid::new_v4().to_string()[..8], inner_name));
-            fs::rename(inner, &tmp_inner)
-                .or_else(|_| fs::copy(inner, &tmp_inner).map(|_| ()))
-                .map_err(|e| format!("Failed staging nested archive: {}", e))?;
-            let res = extract_archive_with_unwrap(&tmp_inner, dest_dir, depth + 1);
-            let _ = fs::remove_file(&tmp_inner);
-            return res;
+            .flatten()
+            .flatten()
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                matches!(
+                    n.as_str(),
+                    "ue4ss" | "dwmapi.dll" | "ue4ss.dll" | "dsound.dll" | "dinput8.dll"
+                )
+            });
+        if has_marker {
+            return candidate.clone();
         }
     }
-    Err("Archive contains no recognizable UE mod files (.pak, UE4SS, LogicMods, SZModLib, media, or DLL/ASI).".to_string())
+    staging_dir.to_path_buf()
 }
 
-/// Extract an archive (.zip, .7z, .rar) or import a raw .pak file / directory into `dest_dir`.
-pub fn extract_or_import_source(source: &Path, dest_dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed creating mod destination directory: {}", e))?;
-
-    if source.is_dir() {
-        copy_dir_recursive(source, dest_dir)?;
-        return Ok(());
-    }
-
-    if is_archive_path(source) {
-        return extract_archive_with_unwrap(source, dest_dir, 0);
-    }
-
-    let ext = source
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase())
-        .unwrap_or_default();
-
-    match ext.as_str() {
-        "pak" | "utoc" | "ucas" | "sig" => {
-            // Copy the file plus any companion pak/utoc/ucas/sig with the same stem (case-insensitive)
-            for companion_ext in ["pak", "utoc", "ucas", "sig"] {
-                if let Some(companion) = find_companion_file(source, companion_ext) {
-                    if let Some(fname) = companion.file_name() {
-                        fs::copy(&companion, dest_dir.join(fname))
-                            .map_err(|e| format!("Failed copying {}: {}", fname.to_string_lossy(), e))?;
-                    }
-                }
-            }
-            Ok(())
-        }
-        _ => Err(format!(
-            "Unsupported mod format '.{}'. Supported formats: .zip, .7z, .rar, .tar.*, .pak, or a mod folder.",
-            ext
-        )),
-    }
-}
-
-fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = fs::File::open(archive_path)
-        .map_err(|e| format!("Failed opening zip archive: {}", e))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Invalid zip archive: {}", e))?;
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Failed reading zip entry: {}", e))?;
-        let Some(enclosed) = entry.enclosed_name() else {
+fn copy_ue4ss_tree_preserving_ini(src: &Path, dst: &Path) -> Result<(), String> {
+    for entry in WalkDir::new(src).into_iter().filter_map(|e| e.ok()) {
+        let Ok(rel) = entry.path().strip_prefix(src) else {
             continue;
         };
-        let out_path = dest_dir.join(enclosed);
-        if entry.is_dir() {
-            fs::create_dir_all(&out_path)
-                .map_err(|e| format!("Failed creating dir during extraction: {}", e))?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed creating parent dir: {}", e))?;
-            }
-            let mut outfile = fs::File::create(&out_path)
-                .map_err(|e| format!("Failed creating extracted file: {}", e))?;
-            io::copy(&mut entry, &mut outfile)
-                .map_err(|e| format!("Failed writing extracted file: {}", e))?;
+        if rel.as_os_str().is_empty() {
+            continue;
         }
-    }
-    Ok(())
-}
-
-/// Validate an extracted staging tree so malicious archives cannot escape via symlinks or `..`.
-fn verify_staged_tree(staging_dir: &Path) -> Result<(), String> {
-    let canon_root = fs::canonicalize(staging_dir)
-        .map_err(|e| format!("Failed resolving staging dir: {}", e))?;
-    for entry in WalkDir::new(staging_dir).follow_links(false) {
-        let entry = entry.map_err(|e| format!("Failed inspecting extracted files: {}", e))?;
-        if entry.path_is_symlink() {
-            return Err(format!(
-                "Archive rejected: contains unsafe symbolic link '{}'",
-                entry.file_name().to_string_lossy()
-            ));
-        }
-        let canon = fs::canonicalize(entry.path())
-            .map_err(|e| format!("Failed verifying extracted path: {}", e))?;
-        if !canon.starts_with(&canon_root) {
-            return Err("Archive rejected: entry escapes destination directory".to_string());
-        }
-    }
-    Ok(())
-}
-
-/// Run an external archive extractor inside a clean sibling staging folder, verify no
-/// symlinks or path-traversal entries escaped, then move verified contents into `dest_dir`.
-fn extract_safely_via_staging<F>(dest_dir: &Path, extract_fn: F) -> Result<(), String>
-where
-    F: FnOnce(&Path) -> Result<(), String>,
-{
-    let parent = dest_dir.parent().unwrap_or_else(|| Path::new("."));
-    let stage = parent.join(format!(".uwl-stage-{}", &uuid::Uuid::new_v4().to_string()[..8]));
-    fs::create_dir_all(&stage)
-        .map_err(|e| format!("Failed creating staging directory: {}", e))?;
-
-    let result = (|| {
-        extract_fn(&stage)?;
-        verify_staged_tree(&stage)?;
-        fs::create_dir_all(dest_dir)
-            .map_err(|e| format!("Failed creating destination directory: {}", e))?;
-        for entry in fs::read_dir(&stage).map_err(|e| format!("Failed reading staging dir: {}", e))? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let dst = dest_dir.join(entry.file_name());
-            if fs::rename(entry.path(), &dst).is_err() {
-                if entry.path().is_dir() {
-                    copy_dir_recursive(&entry.path(), &dst)?;
-                } else {
-                    fs::copy(entry.path(), &dst)
-                        .map_err(|e| format!("Failed moving extracted file: {}", e))?;
-                }
-            }
-        }
-        Ok(())
-    })();
-
-    let _ = fs::remove_dir_all(&stage);
-    result
-}
-
-fn extract_with_tar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let bin = find_bundled_or_path("bsdtar")
-        .or_else(|| find_bundled_or_path("tar"))
-        .ok_or_else(|| "Neither `bsdtar` nor `tar` was found on PATH.".to_string())?;
-    extract_safely_via_staging(dest_dir, |stage| {
-        let output = clean_external_command(&bin)
-            .arg("--no-same-owner")
-            .arg("--no-same-permissions")
-            .arg("-xf")
-            .arg(archive_path)
-            .arg("-C")
-            .arg(stage)
-            .output()
-            .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("{} extraction failed: {}", bin.display(), stderr));
-        }
-        Ok(())
-    })
-}
-
-fn find_7z_binary() -> Option<PathBuf> {
-    for bin in ["7z", "7zz", "7za"] {
-        if let Some(path) = find_bundled_or_path(bin) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn extract_with_7z(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    if let Some(bin) = find_7z_binary() {
-        return extract_safely_via_staging(dest_dir, |stage| {
-            let output = clean_external_command(&bin)
-                .arg("x")
-                .arg("-y")
-                .arg("-snl")
-                .arg(format!("-o{}", stage.to_string_lossy()))
-                .arg(archive_path)
-                .output()
-                .map_err(|e| format!("Failed running {}: {}", bin.display(), e))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("{} extraction failed: {}", bin.display(), stderr));
-            }
-            Ok(())
-        });
-    }
-    if find_bundled_or_path("bsdtar").is_some() {
-        return extract_with_tar(archive_path, dest_dir);
-    }
-    Err("7-Zip (7z / 7zz / 7za) or bsdtar was not found on PATH. Install `7zip` or `libarchive` to extract .7z archives.".to_string())
-}
-
-fn extract_rar(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let mut last_err: Option<String> = None;
-
-    if let Some(unrar_bin) = find_bundled_or_path("unrar") {
-        let res = extract_safely_via_staging(dest_dir, |stage| {
-            // `unrar x` requires a trailing slash on the destination directory path.
-            let stage_with_slash = format!("{}/", stage.to_string_lossy().trim_end_matches('/'));
-            let output = clean_external_command(&unrar_bin)
-                .arg("x")
-                .arg("-o+")
-                .arg("-y")
-                .arg(archive_path)
-                .arg(&stage_with_slash)
-                .output()
-                .map_err(|e| format!("Failed running unrar: {}", e))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                let detail = if !stderr.is_empty() { stderr } else { stdout };
-                Err(format!("unrar extraction failed: {}", detail))
-            }
-        });
-        match res {
-            Ok(()) => return Ok(()),
-            Err(e) if e.starts_with("Archive rejected:") => return Err(e),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    if find_7z_binary().is_some() {
-        match extract_with_7z(archive_path, dest_dir) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.starts_with("Archive rejected:") => return Err(e),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    if find_bundled_or_path("bsdtar").is_some() {
-        match extract_with_tar(archive_path, dest_dir) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.starts_with("Archive rejected:") => return Err(e),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| {
-        "Neither `unrar`, `7z`, nor `bsdtar` was found on PATH. Install `unrar` to extract .rar archives."
-            .to_string()
-    }))
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    for entry in WalkDir::new(src).into_iter().filter_map(|e| e.ok()) {
-        let rel = entry
-            .path()
-            .strip_prefix(src)
-            .map_err(|e| format!("Path strip error: {}", e))?;
         let target = dst.join(rel);
         if entry.file_type().is_dir() {
             fs::create_dir_all(&target)
-                .map_err(|e| format!("Failed creating dir {}: {}", target.display(), e))?;
+                .map_err(|e| format!("Failed creating {}: {}", target.display(), e))?;
         } else {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("UE4SS-settings.ini")
+                && target.is_file()
+            {
+                continue;
+            }
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).ok();
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating {}: {}", parent.display(), e))?;
             }
             fs::copy(entry.path(), &target)
                 .map_err(|e| format!("Failed copying {}: {}", target.display(), e))?;
@@ -488,11 +319,23 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn write_mod_metadata_json(dest_dir: &Path, meta: &UnverumModJson) {
-    let path = dest_dir.join("mod.json");
-    if let Ok(json) = serde_json::to_string_pretty(meta) {
-        let _ = fs::write(path, json);
+/// Extract a UE4SS / ASI loader archive into a game's `Binaries/Win64` folder while
+/// preserving any existing `UE4SS-settings.ini`.
+pub fn install_ue4ss_archive_into(archive_path: &Path, bin_dir: &Path) -> Result<(), String> {
+    if !archive_path.is_file() {
+        return Err(format!("Archive does not exist: {}", archive_path.display()));
     }
+    let stage = std::env::temp_dir().join(format!(
+        "unverum-ue4ss-install-{}",
+        &uuid::Uuid::new_v4().to_string()[..8]
+    ));
+    let res = (|| {
+        extract_archive_raw(archive_path, &stage)?;
+        let src_root = unwrap_ue4ss_staging_root(&stage);
+        copy_ue4ss_tree_preserving_ini(&src_root, bin_dir)
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    res
 }
 
 /// Inspect an extracted mod folder on disk and construct a `ModItem`.
@@ -635,340 +478,33 @@ pub fn inspect_mod_folder(
     }
 }
 
-fn read_u8<R: Read>(r: &mut R) -> Option<u8> {
-    let mut b = [0u8; 1];
-    r.read_exact(&mut b).ok()?;
-    Some(b[0])
+/// Format Unverum's alphabetical priority prefix (`a`..`z`, `~a`..`~z`, `~~a`...).
+pub fn format_priority_prefix(index: usize) -> String {
+    let tildes = index / 26;
+    let letter = (b'a' + (index % 26) as u8) as char;
+    format!("{}{}", "~".repeat(tildes), letter)
 }
 
-fn read_i32<R: Read>(r: &mut R) -> Option<i32> {
-    let mut b = [0u8; 4];
-    r.read_exact(&mut b).ok()?;
-    Some(i32::from_le_bytes(b))
-}
+/// Compute the `~mods` alphabetical folder prefix each enabled mod will occupy on deploy,
+/// using the exact same reverse-priority and `LogicMods` exclusion rules as `deploy_mods`.
+pub fn compute_deploy_slots(mods: &[ModItem]) -> HashMap<String, String> {
+    let mut enabled_mods: Vec<&ModItem> = mods.iter().filter(|m| m.enabled).collect();
+    enabled_mods.sort_by_key(|m| m.priority);
+    enabled_mods.reverse();
 
-fn read_i64<R: Read>(r: &mut R) -> Option<i64> {
-    let mut b = [0u8; 8];
-    r.read_exact(&mut b).ok()?;
-    Some(i64::from_le_bytes(b))
-}
-
-fn read_fstring<R: Read>(r: &mut R) -> Option<String> {
-    let len = read_i32(r)?;
-    if len == 0 {
-        return Some(String::new());
-    }
-    if len > 0 {
-        let byte_len = usize::try_from(len).ok()?;
-        if byte_len > 65_536 {
-            return None;
-        }
-        let mut buf = vec![0u8; byte_len];
-        r.read_exact(&mut buf).ok()?;
-        while buf.last() == Some(&0) {
-            buf.pop();
-        }
-        Some(String::from_utf8_lossy(&buf).into_owned())
-    } else {
-        let char_count = usize::try_from(len.checked_neg()?).ok()?;
-        if char_count > 32_768 {
-            return None;
-        }
-        let mut raw = vec![0u8; char_count * 2];
-        r.read_exact(&mut raw).ok()?;
-        let mut u16s: Vec<u16> = raw
-            .as_chunks::<2>()
-            .0
+    let mut slots = HashMap::new();
+    let mut slot_index = 0usize;
+    for m in enabled_mods {
+        let has_tilde_mods_pak = m
+            .paks
             .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        while u16s.last() == Some(&0) {
-            u16s.pop();
-        }
-        String::from_utf16(&u16s).ok()
-    }
-}
-
-fn normalize_pak_asset_path(parts: &[&str]) -> Option<String> {
-    let mut joined = String::new();
-    for part in parts {
-        let clean = part.replace('\\', "/");
-        let mut trimmed = clean.trim();
-        while let Some(rest) = trimmed.strip_prefix("../") {
-            trimmed = rest;
-        }
-        let trimmed = trimmed.trim_matches('/');
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !joined.is_empty() {
-            joined.push('/');
-        }
-        joined.push_str(&trimmed.to_lowercase());
-    }
-    if joined.is_empty() {
-        None
-    } else {
-        Some(joined)
-    }
-}
-
-fn parse_pak_asset_paths(pak_path: &Path, file_len: u64) -> Option<Vec<String>> {
-    if file_len < 44 {
-        return None;
-    }
-    let file = fs::File::open(pak_path).ok()?;
-    let mut r = BufReader::new(file);
-    let tail_len = file_len.min(256) as usize;
-    let mut tail = vec![0u8; tail_len];
-    r.seek(SeekFrom::Start(file_len - tail_len as u64)).ok()?;
-    r.read_exact(&mut tail).ok()?;
-
-    let magic = 0x5A6F12E1u32.to_le_bytes();
-    let mut header: Option<(i32, u64)> = None;
-    for footer_off in [44usize, 45, 172, 173, 204, 205, 221] {
-        if tail_len < footer_off {
-            continue;
-        }
-        let pos = tail_len - footer_off;
-        if tail[pos..pos + 4] != magic {
-            continue;
-        }
-        let version = i32::from_le_bytes(tail[pos + 4..pos + 8].try_into().ok()?);
-        let index_offset = i64::from_le_bytes(tail[pos + 8..pos + 16].try_into().ok()?);
-        let index_size = i64::from_le_bytes(tail[pos + 16..pos + 24].try_into().ok()?);
-        if !(1..=11).contains(&version) || index_offset < 0 || index_size <= 0 {
-            continue;
-        }
-        let magic_offset = file_len - footer_off as u64;
-        let index_end = (index_offset as u64).checked_add(index_size as u64)?;
-        if index_end > magic_offset {
-            continue;
-        }
-        if version >= 4 && magic_offset >= index_end + 17 && pos >= 1 && tail[pos - 1] != 0 {
-            return None;
-        }
-        header = Some((version, index_offset as u64));
-        break;
-    }
-
-    let (version, index_offset) = header?;
-    r.seek(SeekFrom::Start(index_offset)).ok()?;
-    let mount_point = read_fstring(&mut r)?;
-    let num_entries = read_i32(&mut r)?;
-    if !(0..=500_000).contains(&num_entries) {
-        return None;
-    }
-
-    let mut paths = Vec::with_capacity((num_entries as usize).min(4096));
-    if version >= 10 {
-        r.seek(SeekFrom::Current(8)).ok()?; // path_hash_seed
-        if read_u8(&mut r)? != 0 {
-            r.seek(SeekFrom::Current(36)).ok()?; // path_hash_index offset + size + hash
-        }
-        if read_u8(&mut r)? == 0 {
-            return None;
-        }
-        let full_dir_offset = read_i64(&mut r)?;
-        if full_dir_offset < 0 || (full_dir_offset as u64) >= file_len {
-            return None;
-        }
-        r.seek(SeekFrom::Start(full_dir_offset as u64)).ok()?;
-        let dir_count = read_i32(&mut r)?;
-        if !(0..=500_000).contains(&dir_count) {
-            return None;
-        }
-        for _ in 0..dir_count {
-            let dir_name = read_fstring(&mut r)?;
-            let file_count = read_i32(&mut r)?;
-            if !(0..=500_000).contains(&file_count) {
-                return None;
-            }
-            for _ in 0..file_count {
-                let file_name = read_fstring(&mut r)?;
-                let _encoded_offset = read_i32(&mut r)?;
-                if let Some(norm) = normalize_pak_asset_path(&[&mount_point, &dir_name, &file_name])
-                {
-                    paths.push(norm);
-                }
-            }
-        }
-    } else {
-        for _ in 0..num_entries {
-            let filename = read_fstring(&mut r)?;
-            r.seek(SeekFrom::Current(24)).ok()?; // offset + size + uncompressed_size
-            let compression_method = read_i32(&mut r)?;
-            let skip_after = if version == 1 { 28 } else { 20 }; // optional timestamp(8) + hash(20)
-            r.seek(SeekFrom::Current(skip_after)).ok()?;
-            if version >= 3 {
-                if compression_method != 0 {
-                    let block_count = read_i32(&mut r)?;
-                    if !(0..=1_000_000).contains(&block_count) {
-                        return None;
-                    }
-                    r.seek(SeekFrom::Current(i64::from(block_count) * 16)).ok()?;
-                }
-                r.seek(SeekFrom::Current(5)).ok()?; // encrypted(1) + compression_block_size(4)
-            }
-            if let Some(norm) = normalize_pak_asset_path(&[&mount_point, &filename]) {
-                paths.push(norm);
-            }
+            .any(|p| p.enabled && !is_inside_logic_mods(Path::new(&p.relative_path)));
+        if has_tilde_mods_pak {
+            slots.insert(m.id.clone(), format_priority_prefix(slot_index));
+            slot_index += 1;
         }
     }
-    Some(paths)
-}
-
-type PakAssetCache = Mutex<HashMap<(PathBuf, u64, u64), Option<Vec<String>>>>;
-
-/// Read normalized internal asset paths from an unencrypted UE4/UE5 `.pak` index, caching by `(path, len, mtime)`.
-pub fn read_pak_asset_paths(pak_path: &Path) -> Option<Vec<String>> {
-    static CACHE: OnceLock<PakAssetCache> = OnceLock::new();
-    let meta = fs::metadata(pak_path).ok()?;
-    let len = meta.len();
-    if len < 44 {
-        return None;
-    }
-    let mtime_secs = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let key = (pak_path.to_path_buf(), len, mtime_secs);
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(cached) = guard.get(&key) {
-            return cached.clone();
-        }
-    }
-    let parsed = parse_pak_asset_paths(pak_path, len);
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 1024 {
-            guard.clear();
-        }
-        guard.insert(key, parsed.clone());
-    }
-    parsed
-}
-
-/// Detect potential asset/pak/plugin conflicts between enabled mods for a game.
-pub fn detect_conflicts(mods: &[ModItem]) -> Vec<ModConflict> {
-    let enabled_mods: Vec<&ModItem> = mods.iter().filter(|m| m.enabled).collect();
-    let mut file_owners: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
-
-    for m in &enabled_mods {
-        let mut keys_for_mod: HashSet<String> = HashSet::new();
-        let root = Path::new(&m.folder_path);
-        for pak in &m.paks {
-            if !pak.enabled {
-                continue;
-            }
-            let pak_path = root.join(&pak.relative_path);
-            if let Some(assets) = read_pak_asset_paths(&pak_path).filter(|a| !a.is_empty()) {
-                for asset in assets {
-                    keys_for_mod.insert(format!("asset:{}", asset));
-                }
-            } else if let Some(fname) = Path::new(&pak.relative_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-            {
-                let norm = normalize_pak_stem(fname);
-                keys_for_mod.insert(format!("pak:{}", norm));
-            }
-        }
-
-        // Only walk disk for loose asset/plugin conflicts when the mod actually contains them
-        if m.has_asset_replacements || m.has_sz_modlib {
-            let root = Path::new(&m.folder_path);
-            if root.is_dir() {
-                for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-                    let ext = entry
-                        .path()
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.to_lowercase())
-                        .unwrap_or_default();
-                    if matches!(ext.as_str(), "usm" | "mp4" | "bmp" | "awb" | "uplugin") {
-                        let fname = entry.file_name().to_string_lossy().to_lowercase();
-                        keys_for_mod.insert(format!("{}:{}", ext, fname));
-                    }
-                }
-            }
-        }
-
-        for key in keys_for_mod {
-            file_owners
-                .entry(key)
-                .or_default()
-                .push((m.id.as_str(), m.name.as_str()));
-        }
-    }
-
-    // Group pairwise conflicts
-    let mut pair_map: HashMap<(String, String), (String, String, Vec<String>)> = HashMap::new();
-    for (file_key, owners) in file_owners {
-        if owners.len() < 2 {
-            continue;
-        }
-        for i in 0..owners.len() {
-            for j in (i + 1)..owners.len() {
-                let (id_a, name_a) = owners[i];
-                let (id_b, name_b) = owners[j];
-                let key = if id_a < id_b {
-                    (id_a.to_string(), id_b.to_string())
-                } else {
-                    (id_b.to_string(), id_a.to_string())
-                };
-                let entry = pair_map.entry(key).or_insert_with(|| {
-                    if id_a < id_b {
-                        (name_a.to_string(), name_b.to_string(), Vec::new())
-                    } else {
-                        (name_b.to_string(), name_a.to_string(), Vec::new())
-                    }
-                });
-                entry.2.push(file_key.clone());
-            }
-        }
-    }
-
-    let mut conflicts: Vec<ModConflict> = pair_map
-        .into_iter()
-        .map(|((id_a, id_b), (name_a, name_b, mut files))| {
-            files.sort();
-            let high = files.iter().any(|f| {
-                f.starts_with("asset:")
-                    || f.starts_with("uplugin:")
-                    || f.starts_with("awb:")
-                    || f.starts_with("usm:")
-            });
-            if files.len() > 50 {
-                let extra = files.len() - 50;
-                files.truncate(50);
-                files.push(format!("... and {} more", extra));
-            }
-            ModConflict {
-                mod_a_id: id_a,
-                mod_a_name: name_a,
-                mod_b_id: id_b,
-                mod_b_name: name_b,
-                conflicting_files: files,
-                severity: if high { "high".into() } else { "warning".into() },
-            }
-        })
-        .collect();
-    conflicts.sort_by(|a, b| a.mod_a_name.cmp(&b.mod_a_name));
-    conflicts
-}
-
-fn normalize_pak_stem(filename: &str) -> String {
-    let lower = filename.to_lowercase();
-    let stem = lower.strip_suffix(".pak").unwrap_or(&lower);
-    let stem = stem.strip_suffix("_9_p").unwrap_or(stem);
-    let stem = stem.strip_suffix("_p").unwrap_or(stem);
-    stem.to_string()
+    slots
 }
 
 fn place_file(src: &Path, dst: &Path, mode: &DeployMode) -> Result<(), String> {
@@ -1009,7 +545,7 @@ fn place_file(src: &Path, dst: &Path, mode: &DeployMode) -> Result<(), String> {
     }
 }
 
-fn find_default_sig(paks_dir: &Path) -> Option<PathBuf> {
+pub fn find_default_sig(paks_dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(paks_dir).ok()?;
     let mut fallback: Option<PathBuf> = None;
     for entry in entries.flatten() {
@@ -1385,7 +921,14 @@ pub fn is_deploy_up_to_date(
         return false;
     }
 
-    let deployed_pak_count = WalkDir::new(mods_dir)
+    count_deployed_paks(mods_dir) == manifest.expected_paks
+}
+
+pub fn count_deployed_paks(mods_dir: &Path) -> usize {
+    if !mods_dir.is_dir() {
+        return 0;
+    }
+    WalkDir::new(mods_dir)
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| {
@@ -1396,9 +939,15 @@ pub fn is_deploy_up_to_date(
                     .map(|ext| ext.eq_ignore_ascii_case("pak"))
                     .unwrap_or(false)
         })
-        .count();
+        .count()
+}
 
-    deployed_pak_count == manifest.expected_paks
+pub fn is_ue4ss_installed_in(bin_path: &Path) -> bool {
+    bin_path.join("dwmapi.dll").is_file()
+        || bin_path.join("ue4ss.dll").is_file()
+        || bin_path.join("UE4SS-settings.ini").is_file()
+        || bin_path.join("ue4ss").join("UE4SS.dll").is_file()
+        || bin_path.join("ue4ss").join("UE4SS-settings.ini").is_file()
 }
 
 /// Build/deploy all enabled mods in priority order into the game directory —
@@ -1447,8 +996,7 @@ pub fn deploy_mods(
     enabled_mods.sort_by_key(|m| m.priority);
     enabled_mods.reverse();
 
-    let mut folder_letter: u8 = b'a';
-    let mut tildes: usize = 0;
+    let mut slot_index: usize = 0;
 
     let mut deployed_mods = 0usize;
     let mut deployed_paks = 0usize;
@@ -1468,7 +1016,7 @@ pub fn deploy_mods(
             continue;
         }
 
-        let priority_prefix = format!("{}{}", "~".repeat(tildes), folder_letter as char);
+        let priority_prefix = format_priority_prefix(slot_index);
         let mod_target_folder = mods_deploy_dir.join(&priority_prefix).join(&m.folder_name);
 
         // 1. Check for SZModLib (.uplugin) directories
@@ -1569,11 +1117,7 @@ pub fn deploy_mods(
                 "[{}] Deployed {} pak(s) from '{}'",
                 priority_prefix, paks_for_this_mod, m.name
             ));
-            folder_letter += 1;
-            if folder_letter > b'z' {
-                folder_letter = b'a';
-                tildes += 1;
-            }
+            slot_index += 1;
         }
 
         // 3. Deploy UE4SS and LogicMods directories (skip disk walk for pure-pak mods)
@@ -1798,13 +1342,7 @@ pub fn deploy_mods(
 
     if ue4ss_mods > 0 {
         if let Some(ref bin) = game.binaries_dir {
-            let bpath = Path::new(bin);
-            let ue4ss_present = bpath.join("dwmapi.dll").is_file()
-                || bpath.join("ue4ss.dll").is_file()
-                || bpath.join("UE4SS-settings.ini").is_file()
-                || bpath.join("ue4ss").join("UE4SS.dll").is_file()
-                || bpath.join("ue4ss").join("UE4SS-settings.ini").is_file();
-            if !ue4ss_present {
+            if !is_ue4ss_installed_in(Path::new(bin)) {
                 warnings.push(
                     "UE4SS / LogicMods detected, but UE4SS is not yet installed in Binaries/Win64. Remember to add WINEDLLOVERRIDES=\"dwmapi=n,b\" %command% in Steam Launch Options once UE4SS is installed.".into(),
                 );
@@ -1860,6 +1398,170 @@ pub fn deploy_mods(
 mod tests {
     use super::*;
     use crate::models::{GameSource, LaunchMode};
+
+    #[test]
+    fn compute_deploy_slots_excludes_logicmods_only_mods() {
+        let make = |id: &str, prio: usize, rel: &str| ModItem {
+            id: id.into(),
+            game_id: "ggst".into(),
+            name: id.into(),
+            folder_name: id.into(),
+            folder_path: format!("/tmp/{}", id),
+            enabled: true,
+            priority: prio,
+            author: None,
+            description: None,
+            category: None,
+            root_category: None,
+            sub_category: None,
+            version: None,
+            preview_url: None,
+            homepage_url: None,
+            gamebanana_mod_id: None,
+            gamebanana_model_type: None,
+            gamebanana_date_updated: None,
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: None,
+            size_bytes: 1,
+            paks: vec![PakFileEntry {
+                relative_path: rel.into(),
+                enabled: true,
+                has_utoc: false,
+                has_ucas: false,
+                has_sig: false,
+                size_bytes: 1,
+            }],
+            has_ue4ss: false,
+            has_logic_mods: rel.contains("LogicMods"),
+            has_sz_modlib: false,
+            has_asset_replacements: false,
+            file_count: 1,
+        };
+
+        let m_top = make("m1", 0, "TopSkin.pak");
+        let m_logic = make("m2", 1, "LogicMods/LogicHelper.pak");
+        let m_low = make("m3", 2, "LowSkin.pak");
+
+        let slots = compute_deploy_slots(&[m_top, m_logic, m_low]);
+        // Only m3 ("a") and m1 ("b") occupy ~mods slots; m2 (LogicMods-only) must NOT shift m1 to "c".
+        assert_eq!(slots.get("m3").map(String::as_str), Some("a"));
+        assert_eq!(slots.get("m1").map(String::as_str), Some("b"));
+        assert!(!slots.contains_key("m2"));
+    }
+
+    #[test]
+    fn safe_remove_mod_dirs_refuses_paths_outside_mods_root() {
+        let tmp = std::env::temp_dir().join(format!("unverum-del-test-{}", uuid::Uuid::new_v4()));
+        let mods_root = tmp.join("mods");
+        let inside = mods_root.join("ggst/MyMod");
+        let outside = tmp.join("important_user_dir");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        safe_remove_mod_dirs_within(&[inside.clone(), outside.clone()], &mods_root);
+        assert!(!inside.exists());
+        assert!(outside.is_dir());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn in_place_mod_replacement_preserves_state_and_on_disk_mod_json_categories() {
+        let tmp =
+            std::env::temp_dir().join(format!("unverum-replace-test-{}", uuid::Uuid::new_v4()));
+        let mods_root = tmp.join("mods");
+        let existing_dir = mods_root.join("ggst/MyCustomFolder");
+        let staged_dir = mods_root.join("ggst/.staging-123");
+        fs::create_dir_all(&existing_dir).unwrap();
+        fs::create_dir_all(&staged_dir).unwrap();
+        fs::write(existing_dir.join("Old.pak"), b"OLD").unwrap();
+        fs::write(staged_dir.join("Main.pak"), b"NEW_MAIN").unwrap();
+        fs::write(staged_dir.join("Alt.pak"), b"NEW_ALT").unwrap();
+
+        let existing = ModItem {
+            id: "mod-keep-id".into(),
+            game_id: "ggst".into(),
+            name: "Custom User Name".into(),
+            folder_name: "MyCustomFolder".into(),
+            folder_path: existing_dir.to_string_lossy().into(),
+            enabled: false,
+            priority: 7,
+            author: Some("Author".into()),
+            description: None,
+            category: Some("Custom / Sub".into()),
+            root_category: Some("Custom".into()),
+            sub_category: Some("Sub".into()),
+            version: None,
+            preview_url: None,
+            homepage_url: None,
+            gamebanana_mod_id: Some(12345),
+            gamebanana_model_type: Some("Mod".into()),
+            gamebanana_date_updated: Some(1000),
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: None,
+            size_bytes: 3,
+            paks: vec![PakFileEntry {
+                relative_path: "Alt.pak".into(),
+                enabled: false,
+                has_utoc: false,
+                has_ucas: false,
+                has_sig: false,
+                size_bytes: 3,
+            }],
+            has_ue4ss: false,
+            has_logic_mods: false,
+            has_sz_modlib: false,
+            has_asset_replacements: false,
+            file_count: 1,
+        };
+
+        let meta = UnverumModJson {
+            submitter: Some("Author".into()),
+            cat: Some("Skins / Sol".into()),
+            root_cat: Some("Skins".into()),
+            sub_cat: Some("Sol".into()),
+            gamebanana_mod_id: Some(12345),
+            gamebanana_model_type: Some("Mod".into()),
+            gamebanana_date_updated: Some(2000),
+            ..Default::default()
+        };
+
+        let replaced =
+            replace_mod_folder_and_preserve_state(&existing, &staged_dir, &mods_root, meta, 2000)
+                .unwrap();
+
+        assert_eq!(replaced.id, "mod-keep-id");
+        assert_eq!(replaced.priority, 7);
+        assert!(!replaced.enabled);
+        assert_eq!(replaced.name, "Custom User Name");
+        assert_eq!(replaced.root_category.as_deref(), Some("Custom"));
+        assert_eq!(replaced.sub_category.as_deref(), Some("Sub"));
+        assert_eq!(replaced.category.as_deref(), Some("Custom / Sub"));
+        assert_eq!(replaced.installed_at, "2026-01-01T00:00:00Z");
+        assert!(replaced.updated_at.is_some());
+        assert_eq!(replaced.gamebanana_date_updated, Some(2000));
+        assert!(!existing_dir.join("Old.pak").exists());
+        assert!(existing_dir.join("Main.pak").is_file());
+        assert!(!staged_dir.exists());
+        // Verify on-disk mod.json also kept the user's custom categories!
+        let disk_meta: UnverumModJson =
+            serde_json::from_str(&fs::read_to_string(existing_dir.join("mod.json")).unwrap())
+                .unwrap();
+        assert_eq!(disk_meta.root_cat.as_deref(), Some("Custom"));
+        assert_eq!(disk_meta.sub_cat.as_deref(), Some("Sub"));
+        let alt = replaced
+            .paks
+            .iter()
+            .find(|p| p.relative_path == "Alt.pak")
+            .unwrap();
+        assert!(!alt.enabled);
+        let main = replaced
+            .paks
+            .iter()
+            .find(|p| p.relative_path == "Main.pak")
+            .unwrap();
+        assert!(main.enabled);
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn deploys_paks_with_priority_sig_and_utoc_and_detects_conflicts() {

@@ -28,44 +28,15 @@ import {
 import type {
   GameBananaFile,
   GameBananaModSummary,
-  InstalledGame,
   ModConflict,
   ModItem,
   ModUpdateInfo,
 } from "../../types";
-import { formatBytes, formatPriorityPrefix, formatSlotIndex } from "../../lib/themes";
+import { useApp } from "../../lib/AppContext";
+import { formatBytes, formatSlotIndex } from "../../lib/format";
 import { CustomSelect } from "../CustomSelect";
 import { ConfirmModal } from "../ConfirmModal";
 import { ModDetailModal } from "../ModDetailModal";
-
-interface ModsLibraryViewProps {
-  activeGame: InstalledGame | null;
-  mods: ModItem[];
-  conflicts: ModConflict[];
-  onToggleMod: (modId: string, enabled: boolean) => Promise<void>;
-  onToggleModPak: (modId: string, relativePath: string, enabled: boolean) => Promise<void>;
-  onReorderMods: (orderedIds: string[]) => Promise<void>;
-  onRenameMod: (modId: string, newName: string) => Promise<void>;
-  onUpdateModCategories: (
-    modId: string,
-    rootCategory: string | null,
-    subCategory: string | null,
-  ) => Promise<void>;
-  onDeleteMod: (modId: string) => Promise<void>;
-  onBulkSetModsEnabled: (modIds: string[], enabled: boolean) => Promise<void>;
-  onBulkDeleteMods: (modIds: string[]) => Promise<void>;
-  onImportArchive: () => Promise<void>;
-  onImportFolder: () => Promise<void>;
-  onOpenPath: (path: string) => void;
-  onDeploy: () => Promise<void>;
-  onCheckUpdates: () => Promise<ModUpdateInfo[]>;
-  onUpdateModFile: (
-    mod: GameBananaModSummary,
-    file: GameBananaFile,
-    replaceModId: string,
-  ) => Promise<void>;
-  isDeploying: boolean;
-}
 
 const COMMON_ROOT_CATEGORIES = [
   "Skins",
@@ -86,26 +57,33 @@ function getModRootCategory(m: ModItem): string {
   );
 }
 
-export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
-  activeGame,
-  mods,
-  conflicts,
-  onToggleMod,
-  onToggleModPak,
-  onReorderMods,
-  onRenameMod,
-  onUpdateModCategories,
-  onDeleteMod,
-  onBulkSetModsEnabled,
-  onBulkDeleteMods,
-  onImportArchive,
-  onImportFolder,
-  onOpenPath,
-  onDeploy,
-  onCheckUpdates,
-  onUpdateModFile,
-  isDeploying,
-}) => {
+export const ModsLibraryView: React.FC = () => {
+  const {
+    activeGame,
+    activeGameMods: mods,
+    deploySlots,
+    conflicts,
+    toggleMod: onToggleMod,
+    toggleModPak: onToggleModPak,
+    reorderMods: onReorderMods,
+    renameMod: onRenameMod,
+    updateModCategories: onUpdateModCategories,
+    deleteMod: onDeleteMod,
+    bulkSetModsEnabled: onBulkSetModsEnabled,
+    bulkDeleteMods: onBulkDeleteMods,
+    importArchive: onImportArchive,
+    importFolder: onImportFolder,
+    openPath: onOpenPath,
+    deploy: onDeploy,
+    checkModUpdates: onCheckUpdates,
+    installGameBananaFile,
+    isDeploying,
+  } = useApp();
+  const onUpdateModFile = (
+    mod: GameBananaModSummary,
+    file: GameBananaFile,
+    replaceModId: string,
+  ) => installGameBananaFile(mod, file, undefined, replaceModId);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "enabled" | "disabled" | "conflicts">(
     "all",
@@ -176,27 +154,14 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
     [mods],
   );
 
-  const { enabledCount, disabledCount, priorityPrefixMap } = useMemo(() => {
-    const map = new Map<string, string>();
-    const enabledPakMods: ModItem[] = [];
+  const { enabledCount, disabledCount } = useMemo(() => {
     let enabled = 0;
     for (const m of prioritySortedMods) {
-      if (m.enabled) {
-        enabled++;
-        if (m.paks.some((p) => p.enabled)) {
-          enabledPakMods.push(m);
-        }
-      }
+      if (m.enabled) enabled++;
     }
-    // Mirror deploy_mods: later alphabetical folders win in UE4/UE5, so #01 gets the last letter
-    const total = enabledPakMods.length;
-    enabledPakMods.forEach((m, i) => {
-      map.set(m.id, formatPriorityPrefix(total - 1 - i));
-    });
     return {
       enabledCount: enabled,
       disabledCount: prioritySortedMods.length - enabled,
-      priorityPrefixMap: map,
     };
   }, [prioritySortedMods]);
 
@@ -745,7 +710,7 @@ export const ModsLibraryView: React.FC<ModsLibraryViewProps> = ({
             const hasConflict = conflictingModIds.has(mod.id);
             const isExpanded = expandedModId === mod.id;
             const isTagging = taggingModId === mod.id;
-            const prefix = priorityPrefixMap.get(mod.id);
+            const prefix = deploySlots[mod.id];
 
             return (
               <div

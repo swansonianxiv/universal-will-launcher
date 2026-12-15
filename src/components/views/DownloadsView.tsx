@@ -1,27 +1,18 @@
 import React, { useState } from "react";
 import { Download, Loader2, Trash2, ArrowRight, RotateCcw } from "lucide-react";
-import type { DownloadTaskEvent, ProtocolStatus } from "../../types";
-import { formatBytes } from "../../lib/themes";
+import { formatBytes } from "../../lib/format";
+import { useApp } from "../../lib/AppContext";
 
-interface DownloadsViewProps {
-  downloads: DownloadTaskEvent[];
-  onClearCompleted: () => void;
-  protocolStatus: ProtocolStatus | null;
-  onRegisterProtocol: () => Promise<void>;
-  onHandleManualUri: (uri: string) => Promise<void>;
-  canRetryDownload: (dl: DownloadTaskEvent) => boolean;
-  onRetryDownload: (dl: DownloadTaskEvent) => Promise<void>;
-}
-
-export const DownloadsView: React.FC<DownloadsViewProps> = ({
-  downloads,
-  onClearCompleted,
-  protocolStatus,
-  onRegisterProtocol,
-  onHandleManualUri,
-  canRetryDownload,
-  onRetryDownload,
-}) => {
+export const DownloadsView: React.FC = () => {
+  const {
+    downloads,
+    clearCompletedDownloads: onClearCompleted,
+    protocolStatus,
+    registerProtocol: onRegisterProtocol,
+    installLinks: onHandleManualUri,
+    canRetryDownload,
+    retryDownload: onRetryDownload,
+  } = useApp();
   const [manualUri, setManualUri] = useState("");
   const [resolving, setResolving] = useState(false);
 
