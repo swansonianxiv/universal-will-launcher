@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { NavTab } from "../types";
 import { useApp } from "../lib/AppContext";
+import { Tooltip } from "./Tooltip";
 
 export const Sidebar: React.FC = () => {
   const {
@@ -39,6 +40,7 @@ export const Sidebar: React.FC = () => {
     return (
       <button
         key={tab}
+        data-press="subtle"
         onClick={() => onSelectTab(tab)}
         className={`relative w-full h-9 px-3 rounded-lg flex items-center justify-between gap-2 text-sm font-medium transition-colors duration-150 cursor-pointer ${
           active
@@ -73,7 +75,7 @@ export const Sidebar: React.FC = () => {
       <div className="h-14 px-4 flex items-center gap-2.5 border-b border-[var(--border-subtle)]">
         <div
           aria-hidden="true"
-          className="w-6 h-6 rounded-md bg-[#111113] border border-[var(--border-strong)] flex items-center justify-center shrink-0"
+          className="w-6 h-6 rounded-md bg-[var(--bg-base)] border border-[var(--border-strong)] flex items-center justify-center shrink-0"
         >
           <svg
             viewBox="112 136 288 276"
@@ -99,6 +101,7 @@ export const Sidebar: React.FC = () => {
       {/* Active Game Switcher */}
       <div className="p-4 pb-2">
         <button
+          data-press="subtle"
           onClick={onOpenGameSelector}
           className="w-full text-left p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
         >
@@ -172,10 +175,9 @@ export const Sidebar: React.FC = () => {
               <Package className="w-4 h-4" strokeWidth={1.5} />,
               <span className="flex items-center gap-2 text-xs font-mono tabular-nums text-[var(--text-muted)]">
                 {conflictCount > 0 && (
-                  <span
-                    title={`${conflictCount} conflict(s)`}
-                    className="w-1.5 h-1.5 rounded-full bg-[var(--warning)]"
-                  />
+                  <Tooltip content={`${conflictCount} pak conflict${conflictCount === 1 ? "" : "s"}`} side="top">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)]" />
+                  </Tooltip>
                 )}
                 <span>
                   {enabledModCount}/{totalModCount}

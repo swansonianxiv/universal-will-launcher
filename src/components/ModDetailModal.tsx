@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import type { GameBananaFile, GameBananaModSummary, ModItem } from "../types";
 import { formatBytes, formatCompactNumber, formatRelativeUnix } from "../lib/format";
-import { useModalDialog } from "../lib/useModalDialog";
+import { useAnimatedPresence, useModalDialog } from "../lib/useModalDialog";
 
 interface ModDetailModalProps {
   mod: GameBananaModSummary | null;
@@ -101,7 +101,7 @@ function formatModText(html: string): { text: string; links: ModLink[] } {
 }
 
 export const ModDetailModal: React.FC<ModDetailModalProps> = ({
-  mod,
+  mod: modProp,
   installedMod = null,
   onClose,
   onInstallFile,
@@ -111,6 +111,10 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   const [imgLoading, setImgLoading] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const lastModRef = useRef<GameBananaModSummary | null>(modProp);
+  if (modProp) lastModRef.current = modProp;
+  const { mounted, closing, closeImmediate } = useAnimatedPresence(modProp !== null, 140);
+  const mod = modProp ?? (closing ? lastModRef.current : null);
 
   const images = mod
     ? mod.screenshots.length > 0
@@ -122,11 +126,14 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
   const safeIdx = imgIdx < images.length ? imgIdx : 0;
   const currentImgUrl = images[safeIdx] ?? null;
 
-  useModalDialog(mod !== null, onClose);
+  useModalDialog(modProp !== null, () => {
+    closeImmediate();
+    onClose();
+  });
 
   // Reset carousel and focus only when switching to a different mod (not when parent re-renders)
   useEffect(() => {
-    if (!mod) return;
+    if (!modProp) return;
     setImgIdx(0);
     setImgLoading(false);
     if (bodyRef.current) {
@@ -150,7 +157,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [mod?.id, mod?.modelType, images.length]);
+  }, [modProp?.id, modProp?.modelType, images.length]);
 
   // Preload adjacent screenshots so next/prev switches immediately
   useEffect(() => {
@@ -163,7 +170,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
     }
   }, [safeIdx, images]);
 
-  if (!mod) return null;
+  if (!mounted || !mod) return null;
 
   const parsedDesc = mod.textHtml ? formatModText(mod.textHtml) : { text: "", links: [] };
   const fullText = parsedDesc.text;
@@ -179,16 +186,18 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={mod.name}
+      data-closing={closing ? "true" : undefined}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       onWheel={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-6 overflow-hidden"
+      className="modal-backdrop fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-6 overflow-hidden"
     >
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="w-full max-w-4xl h-[86vh] max-h-[860px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_20px_60px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col focus:outline-none"
+        data-closing={closing ? "true" : undefined}
+        className="modal-panel w-full max-w-4xl h-[86vh] max-h-[860px] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_20px_60px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col focus:outline-none"
       >
         {/* Fixed Header */}
         <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-start justify-between gap-4 shrink-0 bg-[var(--bg-surface)]">
@@ -273,12 +282,11 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
             <div className="relative rounded-xl overflow-hidden bg-[var(--bg-base)] border border-[var(--border-subtle)] aspect-video max-h-80 flex items-center justify-center">
               {imgLoading && (
                 <Loader2
-                  className="w-5 h-5 animate-spin text-[var(--text-muted)] absolute"
+                  className="w-5 h-5 animate-spin text-[var(--text-muted)] absolute z-10"
                   strokeWidth={1.5}
                 />
               )}
               <img
-                key={currentImgUrl}
                 ref={(el) => {
                   if (el?.complete && el.naturalWidth > 0) setImgLoading(false);
                 }}
@@ -286,9 +294,8 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                 alt={`${mod.name} (${safeIdx + 1}/${images.length})`}
                 onLoad={() => setImgLoading(false)}
                 onError={() => setImgLoading(false)}
-                className={`w-full h-full object-contain transition-opacity duration-150 ${
-                  imgLoading ? "opacity-0" : "opacity-100"
-                }`}
+                data-loading={imgLoading ? "true" : undefined}
+                className="carousel-image w-full h-full object-contain"
               />
               {images.length > 1 && (
                 <>
@@ -403,7 +410,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
                       <button
                         disabled={busy}
                         onClick={() => onInstallFile(mod, file, installedMod?.id)}
-                        className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white shrink-0 disabled:opacity-50 transition-[background-color,transform] duration-150 cursor-pointer"
+                        className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white shrink-0 disabled:opacity-50 cursor-pointer"
                       >
                         {busy ? (
                           <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />

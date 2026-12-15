@@ -37,6 +37,7 @@ import { formatBytes, formatSlotIndex } from "../../lib/format";
 import { CustomSelect } from "../CustomSelect";
 import { ConfirmModal } from "../ConfirmModal";
 import { ModDetailModal } from "../ModDetailModal";
+import { Tooltip } from "../Tooltip";
 
 const COMMON_ROOT_CATEGORIES = [
   "Skins",
@@ -101,6 +102,7 @@ export const ModsLibraryView: React.FC = () => {
   const [tagRoot, setTagRoot] = useState("");
   const [tagSub, setTagSub] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState<{ id: string; edge: "above" | "below" } | null>(null);
   const [showConflictsPanel, setShowConflictsPanel] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmDelete, setConfirmDelete] = useState<
@@ -216,6 +218,16 @@ export const ModsLibraryView: React.FC = () => {
     sortBy,
   ]);
 
+  const modIdSet = useMemo(() => new Set(mods.map((m) => m.id)), [mods]);
+  const selectedArray = useMemo(
+    () => Array.from(selectedIds).filter((id) => modIdSet.has(id)),
+    [selectedIds, modIdSet],
+  );
+  const allVisibleSelected = useMemo(
+    () => filteredMods.length > 0 && filteredMods.every((m) => selectedIds.has(m.id)),
+    [filteredMods, selectedIds],
+  );
+
   if (!activeGame) {
     return (
       <div className="h-full flex items-center justify-center p-8 text-sm text-[var(--text-muted)]">
@@ -238,8 +250,6 @@ export const ModsLibraryView: React.FC = () => {
     });
   };
 
-  const selectedArray = Array.from(selectedIds).filter((id) => mods.some((m) => m.id === id));
-
   const moveMod = async (modId: string, delta: -1 | 1) => {
     const ids = prioritySortedMods.map((m) => m.id);
     const idx = ids.indexOf(modId);
@@ -249,21 +259,25 @@ export const ModsLibraryView: React.FC = () => {
     await onReorderMods(ids);
   };
 
-  const handleDropOnRow = async (targetId: string) => {
-    if (!draggedId || draggedId === targetId) {
+  const handleDropOnRow = async (targetId: string, edge: "above" | "below") => {
+    if (!draggedId || draggedId === targetId || !canReorder) {
       setDraggedId(null);
+      setDragOver(null);
       return;
     }
     const ids = prioritySortedMods.map((m) => m.id);
     const fromIdx = ids.indexOf(draggedId);
-    const toIdx = ids.indexOf(targetId);
-    if (fromIdx === -1 || toIdx === -1) {
+    if (fromIdx === -1 || !ids.includes(targetId)) {
       setDraggedId(null);
+      setDragOver(null);
       return;
     }
     ids.splice(fromIdx, 1);
-    ids.splice(toIdx, 0, draggedId);
+    const targetIdxAfterRemove = ids.indexOf(targetId);
+    const insertAt = edge === "above" ? targetIdxAfterRemove : targetIdxAfterRemove + 1;
+    ids.splice(insertAt, 0, draggedId);
     setDraggedId(null);
+    setDragOver(null);
     await onReorderMods(ids);
   };
 
@@ -321,7 +335,7 @@ export const ModsLibraryView: React.FC = () => {
     search.trim() === "";
 
   return (
-    <div className="p-6 space-y-4 max-w-6xl mx-auto view-enter">
+    <div className="p-6 space-y-4 max-w-6xl mx-auto">
       {/* Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-sm">
@@ -341,7 +355,7 @@ export const ModsLibraryView: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={onImportArchive}
-            className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
+            className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white cursor-pointer"
           >
             <Plus className="w-4 h-4" strokeWidth={1.5} />
             <span>Import archive</span>
@@ -478,8 +492,7 @@ export const ModsLibraryView: React.FC = () => {
             <div className="flex items-center gap-2 tabular-nums">
               <button
                 onClick={() => {
-                  const allSelected = filteredMods.every((m) => selectedIds.has(m.id));
-                  if (allSelected) {
+                  if (allVisibleSelected) {
                     setSelectedIds(new Set());
                   } else {
                     setSelectedIds(new Set(filteredMods.map((m) => m.id)));
@@ -487,7 +500,7 @@ export const ModsLibraryView: React.FC = () => {
                 }}
                 className="h-7 px-2.5 rounded-md bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
               >
-                {filteredMods.every((m) => selectedIds.has(m.id))
+                {allVisibleSelected
                   ? "Unselect visible"
                   : `Select visible (${filteredMods.length})`}
               </button>
@@ -712,16 +725,37 @@ export const ModsLibraryView: React.FC = () => {
             const isTagging = taggingModId === mod.id;
             const prefix = deploySlots[mod.id];
 
+            const dropEdge =
+              dragOver && dragOver.id === mod.id && draggedId && draggedId !== mod.id
+                ? dragOver.edge
+                : null;
+
             return (
               <div
                 key={mod.id}
                 draggable={canReorder}
                 onDragStart={() => setDraggedId(mod.id)}
-                onDragOver={(e) => {
-                  if (canReorder) e.preventDefault();
+                onDragEnd={() => {
+                  setDraggedId(null);
+                  setDragOver(null);
                 }}
-                onDrop={() => handleDropOnRow(mod.id)}
-                className={`rounded-xl border transition-colors duration-150 ${
+                onDragOver={(e) => {
+                  if (!canReorder || !draggedId || draggedId === mod.id) return;
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const edge: "above" | "below" =
+                    e.clientY - rect.top < rect.height / 2 ? "above" : "below";
+                  setDragOver((prev) =>
+                    prev?.id === mod.id && prev.edge === edge ? prev : { id: mod.id, edge },
+                  );
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDragOver((prev) => (prev?.id === mod.id ? null : prev));
+                  }
+                }}
+                onDrop={() => handleDropOnRow(mod.id, dropEdge ?? "below")}
+                className={`relative rounded-xl border transition-colors duration-150 ${
                   draggedId === mod.id
                     ? "opacity-40 border-[var(--accent-indicator)]"
                     : mod.enabled
@@ -729,6 +763,14 @@ export const ModsLibraryView: React.FC = () => {
                       : "bg-[var(--bg-surface)]/50 border-[var(--border-subtle)] opacity-75 hover:opacity-100"
                 }`}
               >
+                {dropEdge && (
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute left-2 right-2 h-0.5 rounded-full bg-[var(--accent-indicator)] z-20 ${
+                      dropEdge === "above" ? "-top-[5px]" : "-bottom-[5px]"
+                    }`}
+                  />
+                )}
                 <div className="p-3 flex items-center gap-3">
                   {/* Selection Checkbox */}
                   <input
@@ -747,17 +789,19 @@ export const ModsLibraryView: React.FC = () => {
                         strokeWidth={1.5}
                       />
                     )}
-                    <div
-                      title={prefix ? `Deploys to ~mods/${prefix}/` : "Disabled slot"}
-                      className="w-14 px-1.5 py-1 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-center font-mono text-xs tabular-nums leading-tight"
+                    <Tooltip
+                      content={prefix ? `Deploys to ~mods/${prefix}/` : "Disabled slot"}
+                      side="top"
                     >
-                      <div className="text-[var(--text-secondary)]">
-                        #{formatSlotIndex(mod.priority)}
+                      <div className="w-14 px-1.5 py-1 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-center font-mono text-xs tabular-nums leading-tight">
+                        <div className="text-[var(--text-secondary)]">
+                          #{formatSlotIndex(mod.priority)}
+                        </div>
+                        <div className="text-[var(--text-muted)]">
+                          {prefix ? `/${prefix}/` : "—"}
+                        </div>
                       </div>
-                      <div className="text-[var(--text-muted)]">
-                        {prefix ? `/${prefix}/` : "—"}
-                      </div>
-                    </div>
+                    </Tooltip>
                   </div>
 
                   {/* Flat Toggle Switch */}
@@ -765,14 +809,14 @@ export const ModsLibraryView: React.FC = () => {
                     role="switch"
                     aria-checked={mod.enabled}
                     onClick={() => onToggleMod(mod.id, !mod.enabled)}
-                    className={`w-9 h-5 rounded-full relative transition-colors duration-150 shrink-0 cursor-pointer ${
+                    className={`w-9 h-5 rounded-full relative border shrink-0 cursor-pointer ${
                       mod.enabled
-                        ? "bg-[var(--accent-primary)]"
-                        : "bg-[var(--bg-elevated)] border border-[var(--border-strong)]"
+                        ? "bg-[var(--accent-primary)] border-transparent"
+                        : "bg-[var(--bg-elevated)] border-[var(--border-strong)]"
                     }`}
                   >
                     <span
-                      className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform duration-150 absolute top-0.5 ${
+                      className={`block w-3.5 h-3.5 rounded-full bg-white absolute top-0.5 ${
                         mod.enabled ? "translate-x-[18px]" : "translate-x-0.5"
                       }`}
                     />
@@ -806,7 +850,7 @@ export const ModsLibraryView: React.FC = () => {
                             if (e.key === "Enter") commitRename(mod.id);
                             if (e.key === "Escape") setEditingModId(null);
                           }}
-                          className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--accent-indicator)] text-xs text-[var(--text-primary)] focus:outline-none w-64"
+                          className="h-8 px-2.5 rounded-md bg-[var(--bg-base)] border border-[var(--accent-indicator)] text-xs text-[var(--text-primary)] focus:outline-none w-full max-w-64"
                         />
                         <button
                           onClick={() => commitRename(mod.id)}
@@ -892,11 +936,12 @@ export const ModsLibraryView: React.FC = () => {
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
                         }`}
                       >
-                        {isExpanded ? (
-                          <ChevronDown className="w-4 h-4" strokeWidth={1.5} />
-                        ) : (
-                          <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
-                        )}
+                        <ChevronRight
+                          className={`w-4 h-4 transition-transform duration-150 ease-[var(--ease-out)] ${
+                            isExpanded ? "rotate-90" : ""
+                          }`}
+                          strokeWidth={1.5}
+                        />
                       </button>
                     )}
 
@@ -982,77 +1027,81 @@ export const ModsLibraryView: React.FC = () => {
 
                 {/* Inline Tag Editor */}
                 {isTagging && (
-                  <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
-                    <div className="flex items-center gap-2 flex-1">
-                      <input
-                        type="text"
-                        list="common-root-cats"
-                        value={tagRoot}
-                        onChange={(e) => setTagRoot(e.target.value)}
-                        placeholder="Type (Skins, GUIs, Music)"
-                        className="flex-1 h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
-                      />
-                      <datalist id="common-root-cats">
-                        {COMMON_ROOT_CATEGORIES.map((c) => (
-                          <option key={c} value={c} />
-                        ))}
-                      </datalist>
-                      <input
-                        type="text"
-                        value={tagSub}
-                        onChange={(e) => setTagSub(e.target.value)}
-                        placeholder="Character or subcategory"
-                        className="flex-1 h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => commitTagging(mod.id)}
-                        className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white font-medium transition-colors duration-150 cursor-pointer"
-                      >
-                        Save tag
-                      </button>
-                      <button
-                        onClick={() => setTaggingModId(null)}
-                        className="h-8 px-2.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
+                  <div className="drawer-reveal">
+                    <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                      <div className="flex items-center gap-2 flex-1">
+                        <input
+                          type="text"
+                          list="common-root-cats"
+                          value={tagRoot}
+                          onChange={(e) => setTagRoot(e.target.value)}
+                          placeholder="Type (Skins, GUIs, Music)"
+                          className="flex-1 h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                        />
+                        <datalist id="common-root-cats">
+                          {COMMON_ROOT_CATEGORIES.map((c) => (
+                            <option key={c} value={c} />
+                          ))}
+                        </datalist>
+                        <input
+                          type="text"
+                          value={tagSub}
+                          onChange={(e) => setTagSub(e.target.value)}
+                          placeholder="Character or subcategory"
+                          className="flex-1 h-8 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-indicator)]"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => commitTagging(mod.id)}
+                          className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white font-medium transition-colors duration-150 cursor-pointer"
+                        >
+                          Save tag
+                        </button>
+                        <button
+                          onClick={() => setTaggingModId(null)}
+                          className="h-8 px-2.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition-colors duration-150 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
 
                 {/* Expandable PAK Drawer */}
                 {isExpanded && mod.paks.length > 0 && (
-                  <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] rounded-b-xl space-y-1.5">
-                    <div className="text-xs font-medium text-[var(--text-muted)] mb-1">
-                      Included pak files
-                    </div>
-                    {mod.paks.map((pak) => (
-                      <label
-                        key={pak.relativePath}
-                        className="h-8 px-2.5 rounded-md hover:bg-[var(--bg-surface)] flex items-center justify-between gap-2 cursor-pointer text-xs transition-colors duration-150"
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={pak.enabled}
-                            onChange={(e) =>
-                              onToggleModPak(mod.id, pak.relativePath, e.target.checked)
-                            }
-                            className="accent-[var(--accent-primary)] cursor-pointer"
-                          />
-                          <span className="font-mono text-[var(--text-primary)] truncate">
-                            {pak.relativePath}
+                  <div className="drawer-reveal">
+                    <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] rounded-b-xl space-y-1.5">
+                      <div className="text-xs font-medium text-[var(--text-muted)] mb-1">
+                        Included pak files
+                      </div>
+                      {mod.paks.map((pak) => (
+                        <label
+                          key={pak.relativePath}
+                          className="h-8 px-2.5 rounded-md hover:bg-[var(--bg-surface)] flex items-center justify-between gap-2 cursor-pointer text-xs transition-colors duration-150"
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={pak.enabled}
+                              onChange={(e) =>
+                                onToggleModPak(mod.id, pak.relativePath, e.target.checked)
+                              }
+                              className="accent-[var(--accent-primary)] cursor-pointer"
+                            />
+                            <span className="font-mono text-[var(--text-primary)] truncate">
+                              {pak.relativePath}
+                            </span>
                           </span>
-                        </span>
-                        <span className="flex items-center gap-2 font-mono text-[var(--text-muted)] shrink-0 tabular-nums">
-                          {pak.hasUtoc && <span>+utoc</span>}
-                          {pak.hasSig && <span>+sig</span>}
-                          <span>{formatBytes(pak.sizeBytes)}</span>
-                        </span>
-                      </label>
-                    ))}
+                          <span className="flex items-center gap-2 font-mono text-[var(--text-muted)] shrink-0 tabular-nums">
+                            {pak.hasUtoc && <span>+utoc</span>}
+                            {pak.hasSig && <span>+sig</span>}
+                            <span>{formatBytes(pak.sizeBytes)}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

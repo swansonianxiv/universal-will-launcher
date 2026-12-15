@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import type { NavTab } from "../types";
 import { useApp } from "../lib/AppContext";
+import { useAnimatedPresence } from "../lib/useModalDialog";
+import { Tooltip } from "./Tooltip";
 
 const TAB_TITLES: Record<NavTab, string> = {
   dashboard: "Dashboard",
@@ -37,6 +39,8 @@ export const TopBar: React.FC = () => {
   const deployUpToDate = health?.deployUpToDate;
   const [profileOpen, setProfileOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const { mounted: profileMounted, closing: profileClosing, closeImmediate: closeProfileImmediate } =
+    useAnimatedPresence(profileOpen, 120);
   const needsBuild = deployUpToDate === false && enabledModCount > 0;
 
   useEffect(() => {
@@ -46,9 +50,19 @@ export const TopBar: React.FC = () => {
         setProfileOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeProfileImmediate();
+        setProfileOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
-  }, [profileOpen]);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onClickOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [profileOpen, closeProfileImmediate]);
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
 
@@ -68,11 +82,19 @@ export const TopBar: React.FC = () => {
             >
               <Layers className="w-4 h-4 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
               <span className="max-w-36 truncate">{activeProfile.name}</span>
-              <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" strokeWidth={1.5} />
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ease-[var(--ease-out)] ${
+                  profileOpen ? "rotate-180" : ""
+                }`}
+                strokeWidth={1.5}
+              />
             </button>
 
-            {profileOpen && (
-              <div className="absolute left-0 mt-2 w-60 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-1 z-50">
+            {profileMounted && (
+              <div
+                data-closing={profileClosing ? "true" : undefined}
+                className="popover-enter origin-top-left absolute left-0 mt-2 w-60 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-1 z-50"
+              >
                 <div className="px-3 py-1.5 text-xs font-medium text-[var(--text-muted)]">
                   Switch loadout
                 </div>
@@ -112,41 +134,43 @@ export const TopBar: React.FC = () => {
       <div className="flex items-center gap-2 shrink-0">
         {activeGame && (
           <>
-            <button
-              onClick={onDeploy}
-              disabled={isDeploying || isLaunching}
-              title="Build ~mods folder and copy .sig files without launching"
-              className={`h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border flex items-center gap-2 text-xs font-medium transition-colors duration-150 disabled:opacity-50 cursor-pointer ${
-                needsBuild
-                  ? "border-[var(--warning)]/45 text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {isDeploying ? (
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
-              ) : (
-                <Hammer className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-              )}
-              {needsBuild && !isDeploying && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)] shrink-0" />
-              )}
-              <span>{needsBuild ? "Build needed" : "Build"}</span>
-            </button>
+            <Tooltip content="Build ~mods folder and copy .sig files without launching">
+              <button
+                onClick={onDeploy}
+                disabled={isDeploying || isLaunching}
+                className={`h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border flex items-center gap-2 text-xs font-medium disabled:opacity-50 cursor-pointer ${
+                  needsBuild
+                    ? "border-[var(--warning)]/45 text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {isDeploying ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--text-muted)]" strokeWidth={1.5} />
+                ) : (
+                  <Hammer className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+                )}
+                {needsBuild && !isDeploying && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--warning)] shrink-0" />
+                )}
+                <span>{needsBuild ? "Build needed" : "Build"}</span>
+              </button>
+            </Tooltip>
 
-            <button
-              onClick={() => onLaunch(false)}
-              disabled={isDeploying || isLaunching}
-              title="Clean ~mods and launch game vanilla"
-              className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 disabled:opacity-50 cursor-pointer"
-            >
-              <ShieldOff className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-              <span>Vanilla</span>
-            </button>
+            <Tooltip content="Clean ~mods and launch game vanilla">
+              <button
+                onClick={() => onLaunch(false)}
+                disabled={isDeploying || isLaunching}
+                className="h-9 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+              >
+                <ShieldOff className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
+                <span>Vanilla</span>
+              </button>
+            </Tooltip>
 
             <button
               onClick={() => onLaunch(true)}
               disabled={isDeploying || isLaunching}
-              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 disabled:opacity-50 cursor-pointer tabular-nums"
+              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer tabular-nums"
             >
               {isLaunching ? (
                 <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />

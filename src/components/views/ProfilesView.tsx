@@ -70,7 +70,7 @@ export const ProfilesView: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-5xl mx-auto view-enter">
+    <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-medium text-[var(--text-primary)]">
@@ -97,7 +97,7 @@ export const ProfilesView: React.FC = () => {
               setCreating((v) => !v);
               setImporting(false);
             }}
-            className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
+            className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white cursor-pointer"
           >
             <Plus className="w-4 h-4" strokeWidth={1.5} />
             <span>New profile</span>

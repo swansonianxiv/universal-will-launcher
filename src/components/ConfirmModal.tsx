@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
-import { useModalDialog } from "../lib/useModalDialog";
+import { useAnimatedPresence, useModalDialog } from "../lib/useModalDialog";
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -21,9 +21,14 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancel,
 }) => {
   const [confirming, setConfirming] = useState(false);
-  useModalDialog(isOpen, onCancel);
+  const { mounted, closing, closeImmediate } = useAnimatedPresence(isOpen, 140);
+  useModalDialog(isOpen, () => {
+    if (confirming) return;
+    closeImmediate();
+    onCancel();
+  });
 
-  if (!isOpen) return null;
+  if (!mounted) return null;
 
   const handleConfirm = async () => {
     if (confirming) return;
@@ -40,13 +45,17 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      data-closing={closing ? "true" : undefined}
       onClick={(e) => {
         if (e.target === e.currentTarget && !confirming) onCancel();
       }}
       onWheel={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[110] bg-black/75 flex items-center justify-center p-4"
+      className="modal-backdrop fixed inset-0 z-[110] bg-black/75 flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden">
+      <div
+        data-closing={closing ? "true" : undefined}
+        className="modal-panel w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden"
+      >
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
             <AlertTriangle className="w-4 h-4 text-[var(--danger)] shrink-0" strokeWidth={1.5} />
@@ -79,7 +88,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             type="button"
             disabled={confirming}
             onClick={handleConfirm}
-            className="h-9 px-4 rounded-lg bg-[var(--danger)] hover:bg-[var(--danger)]/90 active:scale-[0.98] text-xs font-medium text-white disabled:opacity-50 transition-[background-color,opacity,transform] duration-150 cursor-pointer"
+            className="h-9 px-4 rounded-lg bg-[var(--danger)] hover:bg-[var(--danger)]/90 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
           >
             {confirmLabel}
           </button>

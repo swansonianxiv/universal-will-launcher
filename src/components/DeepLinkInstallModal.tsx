@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, Link2, Loader2 } from "lucide-react";
 import type { DeepLinkResolved, GameBananaFile, InstalledGame } from "../types";
 import { formatBytes } from "../lib/format";
-import { useModalDialog } from "../lib/useModalDialog";
+import { useAnimatedPresence, useModalDialog } from "../lib/useModalDialog";
 import { CustomSelect } from "./CustomSelect";
 
 interface DeepLinkInstallModalProps {
@@ -22,7 +22,13 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
   const [selectedGameId, setSelectedGameId] = useState<string>("");
   const [selectedFileId, setSelectedFileId] = useState<number>(0);
   const [installing, setInstalling] = useState(false);
-  useModalDialog(resolved !== null, onClose);
+  const lastResolvedRef = useRef<DeepLinkResolved | null>(resolved);
+  if (resolved) lastResolvedRef.current = resolved;
+  const { mounted, closing, closeImmediate } = useAnimatedPresence(resolved !== null, 140);
+  useModalDialog(resolved !== null, () => {
+    closeImmediate();
+    onClose();
+  });
 
   useEffect(() => {
     if (resolved) {
@@ -31,9 +37,10 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
     }
   }, [resolved, games]);
 
-  if (!resolved) return null;
+  const activeResolved = resolved ?? (closing ? lastResolvedRef.current : null);
+  if (!mounted || !activeResolved) return null;
 
-  const { modSummary, matchedFile } = resolved;
+  const { modSummary, matchedFile } = activeResolved;
   const selectedFile =
     modSummary.files.find((f) => f.id === selectedFileId) ??
     matchedFile ??
@@ -55,13 +62,17 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      data-closing={closing ? "true" : undefined}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       onWheel={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
+      className="modal-backdrop fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden">
+      <div
+        data-closing={closing ? "true" : undefined}
+        className="modal-panel w-full max-w-lg rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden"
+      >
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
             <Link2 className="w-4 h-4 text-[var(--text-muted)]" strokeWidth={1.5} />
@@ -149,7 +160,7 @@ export const DeepLinkInstallModal: React.FC<DeepLinkInstallModalProps> = ({
           <button
             disabled={!selectedGameId || !selectedFile || installing}
             onClick={handleConfirm}
-            className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white disabled:opacity-50 transition-[background-color,transform] duration-150 cursor-pointer"
+            className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
           >
             {installing ? (
               <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />

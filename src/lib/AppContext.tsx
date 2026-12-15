@@ -72,7 +72,6 @@ export interface AppController {
   detectedSteamRoots: string[];
   health: GameHealthStatus | null;
   conflicts: ModConflict[];
-  downloads: DownloadTaskEvent[];
   deepLinkModal: DeepLinkResolved | null;
   dismissDeepLinkModal: () => void;
   isDeploying: boolean;
@@ -132,9 +131,6 @@ export interface AppController {
     overrideGameId?: string,
     replaceModId?: string,
   ) => Promise<void>;
-  canRetryDownload: (dl: DownloadTaskEvent) => boolean;
-  retryDownload: (dl: DownloadTaskEvent) => Promise<void>;
-  clearCompletedDownloads: () => void;
   registerProtocol: () => Promise<void>;
   prepareDbfzEac: () => Promise<void>;
   fixPaksModsCasing: () => Promise<void>;
@@ -142,12 +138,28 @@ export interface AppController {
   openPath: (path: string) => void;
 }
 
+export interface DownloadsController {
+  downloads: DownloadTaskEvent[];
+  canRetryDownload: (dl: DownloadTaskEvent) => boolean;
+  retryDownload: (dl: DownloadTaskEvent) => Promise<void>;
+  clearCompletedDownloads: () => void;
+}
+
 const AppControllerContext = createContext<AppController | null>(null);
+const DownloadsControllerContext = createContext<DownloadsController | null>(null);
 
 export function useApp(): AppController {
   const ctx = useContext(AppControllerContext);
   if (!ctx) {
     throw new Error("useApp must be used inside AppProvider");
+  }
+  return ctx;
+}
+
+export function useDownloads(): DownloadsController {
+  const ctx = useContext(DownloadsControllerContext);
+  if (!ctx) {
+    throw new Error("useDownloads must be used inside AppProvider");
   }
   return ctx;
 }
@@ -293,14 +305,38 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     refreshHealth,
   ]);
 
+  const conflictsSignature = useMemo(() => {
+    if (!activeGame) return "";
+    return activeGameMods
+      .filter((m) => m.enabled)
+      .map((m) => {
+        const enabledPaks = m.paks
+          .filter((p) => p.enabled)
+          .map((p) => p.relativePath)
+          .join(",");
+        return `${m.id}:${m.priority}:${enabledPaks}`;
+      })
+      .join("|");
+  }, [activeGame?.id, activeGameMods]);
+
+  const lastConflictsGameIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (activeGame) {
-      void refreshConflicts(activeGame.id);
-    } else {
+    if (!activeGame) {
+      lastConflictsGameIdRef.current = null;
       conflictsGuardRef.current.invalidate();
       dispatch({ type: "setConflicts", conflicts: [] });
+      return;
     }
-  }, [activeGame?.id, activeGameMods, refreshConflicts]);
+    if (lastConflictsGameIdRef.current !== activeGame.id) {
+      lastConflictsGameIdRef.current = activeGame.id;
+      void refreshConflicts(activeGame.id);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshConflicts(activeGame.id);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [activeGame?.id, conflictsSignature, refreshConflicts]);
 
   useEffect(() => {
     let disposed = false;
@@ -1015,75 +1051,150 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     [state.downloads],
   );
 
-  const value: AppController = {
-    client,
-    booting: state.booting,
-    appVersion: state.appVersion,
-    activeTab,
-    setActiveTab,
-    gameSelectorOpen,
-    setGameSelectorOpen,
-    catalog: state.catalog,
-    games: state.games,
-    activeGame,
-    activeGameMods,
-    activeGameProfiles,
-    activeProfileId,
-    deploySlots: state.deploySlots,
-    settings: state.settings,
-    protocolStatus: state.protocolStatus,
-    detectedSteamRoots: state.detectedSteamRoots,
-    health: state.health,
-    conflicts: state.conflicts,
-    downloads: state.downloads,
-    deepLinkModal: state.deepLinkQueue[0] ?? null,
-    dismissDeepLinkModal,
-    isDeploying,
-    isLaunching,
-    isDragHover,
-    lastDeployLogs: state.lastDeployLogs,
-    enabledModCount,
-    activeDownloadCount,
-    updateSettings,
-    selectGame,
-    rescanGames,
-    addCustomGame,
-    removeGame,
-    updateGameSettings,
-    syncSteamLaunchOptions,
-    importArchive,
-    importFolder,
-    toggleMod,
-    toggleModPak,
-    reorderMods,
-    renameMod,
-    updateModCategories,
-    deleteMod,
-    bulkSetModsEnabled,
-    bulkDeleteMods,
-    deploy,
-    launch,
-    createProfile,
-    switchProfile,
-    renameProfile,
-    deleteProfile,
-    exportProfileCode,
-    importProfileCode,
-    downloadMissingProfileMods,
-    installLinks,
-    checkModUpdates,
-    installGameBananaFile,
-    canRetryDownload,
-    retryDownload,
-    clearCompletedDownloads,
-    registerProtocol,
-    prepareDbfzEac,
-    fixPaksModsCasing,
-    installUe4ssArchive,
-    openPath,
-  };
+  const downloadsValue = useMemo<DownloadsController>(
+    () => ({
+      downloads: state.downloads,
+      canRetryDownload,
+      retryDownload,
+      clearCompletedDownloads,
+    }),
+    [state.downloads, canRetryDownload, retryDownload, clearCompletedDownloads],
+  );
+
+  const deepLinkModal = state.deepLinkQueue[0] ?? null;
+
+  const value = useMemo<AppController>(
+    () => ({
+      client,
+      booting: state.booting,
+      appVersion: state.appVersion,
+      activeTab,
+      setActiveTab,
+      gameSelectorOpen,
+      setGameSelectorOpen,
+      catalog: state.catalog,
+      games: state.games,
+      activeGame,
+      activeGameMods,
+      activeGameProfiles,
+      activeProfileId,
+      deploySlots: state.deploySlots,
+      settings: state.settings,
+      protocolStatus: state.protocolStatus,
+      detectedSteamRoots: state.detectedSteamRoots,
+      health: state.health,
+      conflicts: state.conflicts,
+      deepLinkModal,
+      dismissDeepLinkModal,
+      isDeploying,
+      isLaunching,
+      isDragHover,
+      lastDeployLogs: state.lastDeployLogs,
+      enabledModCount,
+      activeDownloadCount,
+      updateSettings,
+      selectGame,
+      rescanGames,
+      addCustomGame,
+      removeGame,
+      updateGameSettings,
+      syncSteamLaunchOptions,
+      importArchive,
+      importFolder,
+      toggleMod,
+      toggleModPak,
+      reorderMods,
+      renameMod,
+      updateModCategories,
+      deleteMod,
+      bulkSetModsEnabled,
+      bulkDeleteMods,
+      deploy,
+      launch,
+      createProfile,
+      switchProfile,
+      renameProfile,
+      deleteProfile,
+      exportProfileCode,
+      importProfileCode,
+      downloadMissingProfileMods,
+      installLinks,
+      checkModUpdates,
+      installGameBananaFile,
+      registerProtocol,
+      prepareDbfzEac,
+      fixPaksModsCasing,
+      installUe4ssArchive,
+      openPath,
+    }),
+    [
+      client,
+      state.booting,
+      state.appVersion,
+      activeTab,
+      gameSelectorOpen,
+      state.catalog,
+      state.games,
+      activeGame,
+      activeGameMods,
+      activeGameProfiles,
+      activeProfileId,
+      state.deploySlots,
+      state.settings,
+      state.protocolStatus,
+      state.detectedSteamRoots,
+      state.health,
+      state.conflicts,
+      deepLinkModal,
+      dismissDeepLinkModal,
+      isDeploying,
+      isLaunching,
+      isDragHover,
+      state.lastDeployLogs,
+      enabledModCount,
+      activeDownloadCount,
+      updateSettings,
+      selectGame,
+      rescanGames,
+      addCustomGame,
+      removeGame,
+      updateGameSettings,
+      syncSteamLaunchOptions,
+      importArchive,
+      importFolder,
+      toggleMod,
+      toggleModPak,
+      reorderMods,
+      renameMod,
+      updateModCategories,
+      deleteMod,
+      bulkSetModsEnabled,
+      bulkDeleteMods,
+      deploy,
+      launch,
+      createProfile,
+      switchProfile,
+      renameProfile,
+      deleteProfile,
+      exportProfileCode,
+      importProfileCode,
+      downloadMissingProfileMods,
+      installLinks,
+      checkModUpdates,
+      installGameBananaFile,
+      registerProtocol,
+      prepareDbfzEac,
+      fixPaksModsCasing,
+      installUe4ssArchive,
+      openPath,
+    ],
+  );
 
   return (
-    <AppControllerContext.Provider value={value}>{children}</AppControllerContext.Provider>
+    <AppControllerContext.Provider value={value}>
+      <DownloadsControllerContext.Provider value={downloadsValue}>
+        {children}
+      </DownloadsControllerContext.Provider>
+    </AppControllerContext.Provider>
   );
 };

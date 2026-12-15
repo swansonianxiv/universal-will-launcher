@@ -11,7 +11,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import type { GameDefinition, InstalledGame } from "../types";
-import { useModalDialog } from "../lib/useModalDialog";
+import { useAnimatedPresence, useModalDialog } from "../lib/useModalDialog";
 import { CustomSelect } from "./CustomSelect";
 import { ConfirmModal } from "./ConfirmModal";
 
@@ -51,7 +51,11 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
   const [customGbId, setCustomGbId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [confirmRemoveGame, setConfirmRemoveGame] = useState<InstalledGame | null>(null);
-  useModalDialog(isOpen, onClose);
+  const { mounted, closing, closeImmediate } = useAnimatedPresence(isOpen, 140);
+  useModalDialog(isOpen, () => {
+    closeImmediate();
+    onClose();
+  });
 
   useEffect(() => {
     if (!isOpen) {
@@ -59,7 +63,7 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
+  if (!mounted) return null;
 
   const handleBrowseFolder = async () => {
     const dir = await open({
@@ -110,13 +114,17 @@ export const GameSelectorModal: React.FC<GameSelectorModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      data-closing={closing ? "true" : undefined}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       onWheel={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
+      className="modal-backdrop fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-2xl rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[85vh]">
+      <div
+        data-closing={closing ? "true" : undefined}
+        className="modal-panel w-full max-w-2xl rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_16px_48px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[85vh]"
+      >
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
           <div>

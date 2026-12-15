@@ -10,7 +10,7 @@ import {
   Save,
 } from "lucide-react";
 import type { DeployMode, LaunchMode } from "../../types";
-import { THEMES } from "../../lib/themes";
+import { THEMES, resolveThemeId } from "../../lib/themes";
 import { useApp } from "../../lib/AppContext";
 import { CustomSelect } from "../CustomSelect";
 
@@ -142,19 +142,20 @@ export const SettingsView: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-4xl mx-auto view-enter">
+    <div className="p-6 space-y-6 max-w-4xl mx-auto">
       {/* Themes */}
       <section className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
         <h3 className="text-sm font-medium text-[var(--text-primary)]">
           Appearance
         </h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {THEMES.map((t) => {
-            const active = settings.theme === t.id;
+            const active = resolveThemeId(settings.theme) === t.id;
             return (
               <button
                 key={t.id}
+                data-press="subtle"
                 onClick={() => onUpdateSettings({ ...settings, theme: t.id })}
                 className={`p-4 rounded-lg border text-left transition-colors duration-150 cursor-pointer ${
                   active
@@ -303,6 +304,7 @@ export const SettingsView: React.FC = () => {
           ).map(([mode, title, desc]) => (
             <button
               key={mode}
+              data-press="subtle"
               onClick={() => onUpdateSettings({ ...settings, deployMode: mode })}
               className={`p-3.5 rounded-lg border text-left cursor-pointer transition-colors duration-150 ${
                 settings.deployMode === mode
@@ -575,7 +577,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="submit"
                 disabled={savingGame}
-                className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer disabled:opacity-50"
+                className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-4 h-4" strokeWidth={1.5} />
                 <span>{savingGame ? "Saving" : "Save changes"}</span>

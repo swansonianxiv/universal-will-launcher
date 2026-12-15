@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { ChevronDown, Check } from "lucide-react";
+import { useAnimatedPresence } from "../lib/useModalDialog";
 
 export interface SelectOption {
   value: string;
@@ -35,6 +36,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const { mounted, closing, closeImmediate } = useAnimatedPresence(open, 120);
 
   useEffect(() => {
     if (!open) return;
@@ -45,6 +47,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        closeImmediate();
         setOpen(false);
       }
     };
@@ -54,7 +57,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [open, closeImmediate]);
 
   const selected = options.find((o) => o.value === value);
   const heightClass = size === "sm" ? "h-8" : "h-9";
@@ -85,18 +88,19 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
           <span className="truncate">{selected ? selected.label : placeholder}</span>
         </span>
         <ChevronDown
-          className={`w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ${
+          className={`w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ease-[var(--ease-out)] ${
             open ? "rotate-180" : ""
           }`}
           strokeWidth={1.5}
         />
       </button>
 
-      {open && (
+      {mounted && (
         <div
           role="listbox"
-          className={`absolute ${
-            align === "right" ? "right-0" : "left-0"
+          data-closing={closing ? "true" : undefined}
+          className={`popover-enter absolute ${
+            align === "right" ? "right-0 origin-top-right" : "left-0 origin-top-left"
           } mt-1.5 min-w-full w-max max-w-80 max-h-64 overflow-y-auto overscroll-contain rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[0_12px_32px_rgba(0,0,0,0.55)] p-1 z-[90]`}
         >
           {options.map((opt) => {

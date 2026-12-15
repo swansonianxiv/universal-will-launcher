@@ -1,18 +1,20 @@
 import React, { useState } from "react";
 import { Download, Loader2, Trash2, ArrowRight, RotateCcw } from "lucide-react";
 import { formatBytes } from "../../lib/format";
-import { useApp } from "../../lib/AppContext";
+import { useApp, useDownloads } from "../../lib/AppContext";
 
 export const DownloadsView: React.FC = () => {
   const {
-    downloads,
-    clearCompletedDownloads: onClearCompleted,
     protocolStatus,
     registerProtocol: onRegisterProtocol,
     installLinks: onHandleManualUri,
+  } = useApp();
+  const {
+    downloads,
+    clearCompletedDownloads: onClearCompleted,
     canRetryDownload,
     retryDownload: onRetryDownload,
-  } = useApp();
+  } = useDownloads();
   const [manualUri, setManualUri] = useState("");
   const [resolving, setResolving] = useState(false);
 
@@ -29,7 +31,7 @@ export const DownloadsView: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-5xl mx-auto view-enter">
+    <div className="p-6 space-y-6 max-w-5xl mx-auto">
       {/* 1-Click Protocol Card */}
       <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -172,7 +174,7 @@ export const DownloadsView: React.FC = () => {
 
                   <div className="h-1.5 rounded bg-[var(--bg-base)] overflow-hidden">
                     <div
-                      className={`h-full w-full origin-left transition-transform duration-150 ${
+                      className={`h-full w-full origin-left transition-transform duration-150 ease-linear ${
                         dl.status === "failed"
                           ? "bg-[var(--danger)]"
                           : dl.status === "completed"

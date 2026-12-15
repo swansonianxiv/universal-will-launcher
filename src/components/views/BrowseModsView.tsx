@@ -30,6 +30,73 @@ import { formatCompactNumber, formatRelativeUnix } from "../../lib/format";
 import { ModDetailModal } from "../ModDetailModal";
 import { CustomSelect } from "../CustomSelect";
 
+const FeedProgressBar: React.FC<{
+  busy: boolean;
+  expectedMs: number;
+  label: string;
+}> = ({ busy, expectedMs, label }) => {
+  const [progress, setProgress] = useState(0);
+  const [etaSec, setEtaSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!busy) {
+      setProgress(0);
+      setEtaSec(null);
+      return;
+    }
+    const startedAt = performance.now();
+    const targetMs = Math.max(600, expectedMs);
+    setProgress(8);
+    setEtaSec(Math.max(0.1, targetMs / 1000));
+
+    const timer = window.setInterval(() => {
+      const elapsed = performance.now() - startedAt;
+      const ratio = elapsed / targetMs;
+      const pct =
+        ratio <= 1
+          ? Math.round(8 + (1 - Math.pow(1 - ratio, 2)) * 77)
+          : Math.min(95, Math.round(85 + (1 - Math.exp(-(ratio - 1) * 0.7)) * 10));
+      setProgress(pct);
+      const remSec = (targetMs - elapsed) / 1000;
+      setEtaSec(remSec > 0.15 ? remSec : 0);
+    }, 80);
+
+    return () => window.clearInterval(timer);
+  }, [busy, expectedMs]);
+
+  if (!busy) return null;
+
+  return (
+    <div
+      role="progressbar"
+      aria-valuenow={progress}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 space-y-2"
+    >
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <span className="flex items-center gap-2 text-[var(--text-secondary)] truncate">
+          <Loader2
+            className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)] shrink-0"
+            strokeWidth={1.5}
+          />
+          <span className="truncate">{label}</span>
+        </span>
+        <span className="font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+          {etaSec !== null && etaSec > 0 ? `~${etaSec.toFixed(1)}s left · ` : "Almost done · "}
+          {progress}%
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-[var(--bg-base)] overflow-hidden">
+        <div
+          className="h-full w-full origin-left bg-[var(--accent-indicator)] transition-transform duration-150 ease-linear"
+          style={{ transform: `scaleX(${progress / 100})` }}
+        />
+      </div>
+    </div>
+  );
+};
+
 export const BrowseModsView: React.FC = () => {
   const {
     client,
@@ -82,37 +149,7 @@ export const BrowseModsView: React.FC = () => {
   const subCountsGuardRef = useRef(createLatestRequestGuard());
   const feedGuardRef = useRef(createLatestRequestGuard());
   const avgLoadMsRef = useRef(1800);
-  const [loadProgress, setLoadProgress] = useState(0);
-  const [loadEtaSec, setLoadEtaSec] = useState<number | null>(null);
-
   const isBusyLoading = loading || loadingCats;
-
-  useEffect(() => {
-    if (!isBusyLoading) {
-      setLoadProgress(0);
-      setLoadEtaSec(null);
-      return;
-    }
-    const startedAt = performance.now();
-    const expectedMs = Math.max(600, avgLoadMsRef.current);
-    setLoadProgress(8);
-    setLoadEtaSec(Math.max(0.1, expectedMs / 1000));
-
-    const timer = window.setInterval(() => {
-      const elapsed = performance.now() - startedAt;
-      const ratio = elapsed / expectedMs;
-      // Smooth ease-out up to 85% within expected time, then gentle creep to 95%
-      const pct =
-        ratio <= 1
-          ? Math.round(8 + (1 - Math.pow(1 - ratio, 2)) * 77)
-          : Math.min(95, Math.round(85 + (1 - Math.exp(-(ratio - 1) * 0.7)) * 10));
-      setLoadProgress(pct);
-      const remSec = (expectedMs - elapsed) / 1000;
-      setLoadEtaSec(remSec > 0.15 ? remSec : 0);
-    }, 80);
-
-    return () => window.clearInterval(timer);
-  }, [isBusyLoading]);
 
   const gbId = activeGame?.gamebananaId ?? null;
   const isSparkingZero = Boolean(activeGame?.supportsSzModlib);
@@ -298,7 +335,7 @@ export const BrowseModsView: React.FC = () => {
 
   if (!gbId) {
     return (
-      <div className="h-full flex items-center justify-center p-8 view-enter">
+      <div className="h-full flex items-center justify-center p-8">
         <div className="max-w-md w-full rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 space-y-4">
           <div className="space-y-1.5">
             <Link2 className="w-5 h-5 text-[var(--text-muted)]" strokeWidth={1.5} />
@@ -389,7 +426,7 @@ export const BrowseModsView: React.FC = () => {
     : subCategoriesForSelectedRoot.slice(0, 24);
 
   return (
-    <div className="p-6 space-y-4 max-w-7xl mx-auto view-enter">
+    <div className="p-6 space-y-4 max-w-7xl mx-auto">
       {/* Row 1: Search, Model Type, Sort, Per Page */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <form
@@ -813,41 +850,18 @@ export const BrowseModsView: React.FC = () => {
         )}
       </div>
 
-      {/* Loading Progress Bar (only visible while fetching from GameBanana) */}
-      {isBusyLoading && (
-        <div
-          role="progressbar"
-          aria-valuenow={loadProgress}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 space-y-2"
-        >
-          <div className="flex items-center justify-between gap-3 text-xs">
-            <span className="flex items-center gap-2 text-[var(--text-secondary)] truncate">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)] shrink-0" strokeWidth={1.5} />
-              <span className="truncate">
-                {activeSearch.trim()
-                  ? `Searching "${activeSearch.trim()}"…`
-                  : loadingCats && !loading
-                    ? "Loading categories…"
-                    : `Loading ${modelType.toLowerCase()}s (page ${page})…`}
-              </span>
-            </span>
-            <span className="font-mono tabular-nums text-[var(--text-muted)] shrink-0">
-              {loadEtaSec !== null && loadEtaSec > 0
-                ? `~${loadEtaSec.toFixed(1)}s left · `
-                : "Almost done · "}
-              {loadProgress}%
-            </span>
-          </div>
-          <div className="h-1.5 w-full rounded-full bg-[var(--bg-base)] overflow-hidden">
-            <div
-              className="h-full w-full origin-left bg-[var(--accent-indicator)] transition-transform duration-150"
-              style={{ transform: `scaleX(${loadProgress / 100})` }}
-            />
-          </div>
-        </div>
-      )}
+      {/* Loading Progress Bar (isolated so 80ms ticks don't re-render the card grid) */}
+      <FeedProgressBar
+        busy={isBusyLoading}
+        expectedMs={avgLoadMsRef.current}
+        label={
+          activeSearch.trim()
+            ? `Searching "${activeSearch.trim()}"…`
+            : loadingCats && !loading
+              ? "Loading categories…"
+              : `Loading ${modelType.toLowerCase()}s (page ${page})…`
+        }
+      />
 
       {/* Error State */}
       {error && (
@@ -871,7 +885,7 @@ export const BrowseModsView: React.FC = () => {
           {Array.from({ length: 9 }).map((_, idx) => (
             <div
               key={idx}
-              className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden"
+              className="skeleton-pulse rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden"
             >
               <div className="aspect-video bg-[var(--bg-elevated)]" />
               <div className="p-4 space-y-2.5">
@@ -990,7 +1004,7 @@ export const BrowseModsView: React.FC = () => {
                     <button
                       disabled={mod.files.length === 0 || busy}
                       onClick={() => handleQuickInstall(mod, installedMod)}
-                      className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-1.5 text-xs font-medium text-white disabled:opacity-40 transition-[background-color,transform] duration-150 cursor-pointer tabular-nums"
+                      className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-1.5 text-xs font-medium text-white disabled:opacity-40 cursor-pointer tabular-nums"
                     >
                       {busy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />

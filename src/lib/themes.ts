@@ -13,16 +13,28 @@ export const THEMES: ThemeDefinition[] = [
     swatches: ["#141518", "#1a1b1f", "#2563eb"],
   },
   {
-    id: "graphite-sky",
-    name: "Graphite Sky",
-    description: "Neutral charcoal surfaces with a clear sky blue accent",
-    swatches: ["#141517", "#1a1c1f", "#0284c7"],
-  },
-  {
     id: "abyss-navy",
     name: "Ink Navy",
     description: "Deep ink-tinted surfaces with a cobalt blue accent",
     swatches: ["#0f1219", "#151923", "#2563eb"],
+  },
+  {
+    id: "oled",
+    name: "OLED Black",
+    description: "True pitch-black canvas with crisp low-glare surfaces",
+    swatches: ["#000000", "#0a0a0c", "#3b82f6"],
+  },
+  {
+    id: "tokyonight",
+    name: "Tokyo Night",
+    description: "Deep indigo night surfaces with luminous electric blue",
+    swatches: ["#1a1b26", "#24283b", "#7aa2f7"],
+  },
+  {
+    id: "catppuccin",
+    name: "Catppuccin Mocha",
+    description: "Soothing pastel mocha surfaces with a soft mauve accent",
+    swatches: ["#181825", "#1e1e2e", "#cba6f7"],
   },
   {
     id: "materia",
@@ -31,6 +43,10 @@ export const THEMES: ThemeDefinition[] = [
     swatches: ["#041068", "#0c26a0", "#50e8c8"],
   },
 ];
+
+export function resolveThemeId(themeId: string): string {
+  return THEMES.some((t) => t.id === themeId) ? themeId : "slate-cobalt";
+}
 
 let materiaAudioCtx: AudioContext | null = null;
 let materiaAudioBound = false;
@@ -118,7 +134,7 @@ function syncMateriaAudio(active: boolean) {
 }
 
 export function applyTheme(themeId: string, muteSfx = false) {
-  const valid = THEMES.some((t) => t.id === themeId) ? themeId : "slate-cobalt";
+  const valid = resolveThemeId(themeId);
   document.documentElement.setAttribute("data-theme", valid);
   syncMateriaAudio(valid === "materia" && !muteSfx);
 }

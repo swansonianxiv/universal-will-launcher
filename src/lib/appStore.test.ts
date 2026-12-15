@@ -7,6 +7,7 @@ import {
   selectActiveGameMods,
 } from "./appStore";
 import { formatBytes, formatCompactNumber, formatRelativeUnix, formatSlotIndex } from "./format";
+import { resolveThemeId, THEMES } from "./themes";
 import type { GameLoadoutState, InstalledGame, ModItem } from "../types";
 
 function makeGame(id: string): InstalledGame {
@@ -153,5 +154,19 @@ describe("format helpers", () => {
     expect(formatSlotIndex(0)).toBe("01");
     expect(formatRelativeUnix(1000, 1030 * 1000)).toBe("just now");
     expect(formatRelativeUnix(1000, 4700 * 1000)).toBe("1h ago");
+  });
+});
+
+describe("themes", () => {
+  test("includes oled, tokyonight, catppuccin and falls back removed graphite-sky to slate-cobalt", () => {
+    const ids = THEMES.map((t) => t.id);
+    expect(ids).toContain("oled");
+    expect(ids).toContain("tokyonight");
+    expect(ids).toContain("catppuccin");
+    expect(ids).not.toContain("graphite-sky");
+    expect(resolveThemeId("oled")).toBe("oled");
+    expect(resolveThemeId("tokyonight")).toBe("tokyonight");
+    expect(resolveThemeId("catppuccin")).toBe("catppuccin");
+    expect(resolveThemeId("graphite-sky")).toBe("slate-cobalt");
   });
 });

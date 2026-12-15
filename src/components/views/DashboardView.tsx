@@ -58,7 +58,7 @@ export const DashboardView: React.FC = () => {
 
   if (!activeGame) {
     return (
-      <div className="h-full flex items-center justify-center p-8 view-enter">
+      <div className="h-full flex items-center justify-center p-8">
         <div className="max-w-md w-full rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 space-y-5">
           <div className="space-y-2">
             <Gamepad2 className="w-5 h-5 text-[var(--text-muted)]" strokeWidth={1.5} />
@@ -72,7 +72,7 @@ export const DashboardView: React.FC = () => {
           <div className="flex items-center gap-2 pt-1">
             <button
               onClick={onOpenGameSelector}
-              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 cursor-pointer"
+              className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white cursor-pointer"
             >
               <Plus className="w-4 h-4" strokeWidth={1.5} />
               <span>Add game directory</span>
@@ -168,7 +168,7 @@ export const DashboardView: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-6xl mx-auto view-enter">
+    <div className="p-6 space-y-6 max-w-6xl mx-auto">
       {/* Game Header */}
       <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
@@ -224,8 +224,9 @@ export const DashboardView: React.FC = () => {
         {/* Compact Numbers-Only Stat Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-[var(--border-subtle)]">
           <button
+            data-press="subtle"
             onClick={() => onNavigate("mods")}
-            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
+            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] cursor-pointer"
           >
             <div className="text-xs text-[var(--text-muted)]">Active mods</div>
             <div className="text-2xl font-medium text-[var(--text-primary)] mt-1.5 tabular-nums leading-none">
@@ -237,8 +238,9 @@ export const DashboardView: React.FC = () => {
           </button>
 
           <button
+            data-press="subtle"
             onClick={() => onNavigate("profiles")}
-            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
+            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] cursor-pointer"
           >
             <div className="text-xs text-[var(--text-muted)]">Loadout</div>
             <div className="text-lg font-medium text-[var(--text-primary)] mt-2 truncate leading-none">
@@ -260,8 +262,9 @@ export const DashboardView: React.FC = () => {
           </div>
 
           <button
+            data-press="subtle"
             onClick={() => onNavigate("mods")}
-            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] transition-colors duration-150 cursor-pointer"
+            className="text-left p-4 rounded-lg bg-[var(--bg-base)] hover:bg-[var(--bg-elevated)]/60 border border-[var(--border-subtle)] cursor-pointer"
           >
             <div className="text-xs text-[var(--text-muted)]">Conflicts</div>
             <div

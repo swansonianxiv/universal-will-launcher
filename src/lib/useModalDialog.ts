@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type CloseHandler = () => void;
 
@@ -31,6 +31,59 @@ function releaseScrollLock() {
       mainEl.style.overflowY = savedMainOverflow;
     }
   }
+}
+
+/**
+ * Keeps an element mounted for `exitMs` while `closing` is true so CSS transitions
+ * can play an asymmetric pointer-dismiss exit, while `closeImmediate()` bypasses the
+ * exit delay for keyboard (`Escape`) dismissal.
+ */
+export function useAnimatedPresence(open: boolean, exitMs: number) {
+  const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const skipNextExitRef = useRef(false);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const closeImmediate = useCallback(() => {
+    clearTimer();
+    skipNextExitRef.current = true;
+    setClosing(false);
+    setMounted(false);
+  }, [clearTimer]);
+
+  useEffect(() => {
+    clearTimer();
+    if (open) {
+      skipNextExitRef.current = false;
+      setClosing(false);
+      setMounted(true);
+      return;
+    }
+    if (!mounted) return;
+    if (skipNextExitRef.current) {
+      skipNextExitRef.current = false;
+      setClosing(false);
+      setMounted(false);
+      return;
+    }
+    setClosing(true);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setClosing(false);
+      setMounted(false);
+    }, exitMs);
+  }, [open, mounted, exitMs, clearTimer]);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  return { mounted, closing, closeImmediate };
 }
 
 /**
