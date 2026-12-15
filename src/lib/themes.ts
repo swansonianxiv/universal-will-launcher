@@ -42,6 +42,12 @@ export const THEMES: ThemeDefinition[] = [
     description: "Classic 1997 RPG royal-blue beveled windows with retro menu cues",
     swatches: ["#041068", "#0c26a0", "#50e8c8"],
   },
+  {
+    id: "vibeslop",
+    name: "Vibeslop",
+    description: "Unchecked AI-generated neon gradients, gratuitous glows, clashing borders, and pulsing sparkles",
+    swatches: ["#a855f7", "#00f5ff", "#ff00cc"],
+  },
 ];
 
 export function resolveThemeId(themeId: string): string {

@@ -239,6 +239,340 @@
   display: none;
 }
 
+/*
+ * Vibeslop — Maximum AI-generated UI crime scene:
+ * clashing purple/magenta/cyan/acid-lime gradients, excessive neon glows,
+ * glossy blobs, pulsing borders, uppercase tracked copy, and gratuitous sparkles.
+ */
+@keyframes vibeslop-bg-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes vibeslop-glow-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 14px rgba(255, 0, 204, 0.72),
+      0 0 32px rgba(0, 245, 255, 0.48),
+      inset 0 0 18px rgba(168, 85, 247, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 24px rgba(57, 255, 20, 0.75),
+      0 0 46px rgba(255, 0, 204, 0.65),
+      inset 0 0 24px rgba(0, 245, 255, 0.52);
+  }
+}
+
+@keyframes vibeslop-hue-spin {
+  0% {
+    filter: hue-rotate(0deg) saturate(1.8);
+  }
+  100% {
+    filter: hue-rotate(360deg) saturate(1.8);
+  }
+}
+
+@keyframes vibeslop-wobble {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.04);
+  }
+}
+
+[data-theme="vibeslop"] {
+  color-scheme: dark;
+  --bg-sidebar: #1a0038;
+  --bg-base: #120028;
+  --bg-surface: #25054f;
+  --bg-elevated: #3b0778;
+  --bg-hover: #5c0aa3;
+  --border-subtle: rgba(0, 245, 255, 0.55);
+  --border-strong: rgba(255, 0, 204, 0.9);
+  --text-primary: #fff0ff;
+  --text-secondary: #ff8df2;
+  --text-muted: #4dfcff;
+  --accent-primary: #d946ef;
+  --accent-hover: #00f5ff;
+  --accent-text: #39ff14;
+  --accent-indicator: #ff00cc;
+  --accent-soft: rgba(255, 0, 204, 0.32);
+  --success: #39ff14;
+  --warning: #fff700;
+  --danger: #ff0055;
+}
+
+[data-theme="vibeslop"] body,
+[data-theme="vibeslop"] #root {
+  background:
+    radial-gradient(circle at 12% 18%, rgba(255, 0, 204, 0.55) 0%, transparent 36%),
+    radial-gradient(circle at 86% 24%, rgba(0, 245, 255, 0.5) 0%, transparent 38%),
+    radial-gradient(circle at 52% 88%, rgba(57, 255, 20, 0.4) 0%, transparent 40%),
+    radial-gradient(circle at 75% 75%, rgba(255, 196, 0, 0.35) 0%, transparent 32%),
+    linear-gradient(125deg, #1b003d 0%, #3b0073 28%, #072f5f 58%, #4d005c 82%, #19003a 100%);
+  background-size: 260% 260%;
+  animation: vibeslop-bg-shift 7s ease-in-out infinite;
+  text-shadow: 0 0 8px rgba(255, 0, 204, 0.55), 0 0 14px rgba(0, 245, 255, 0.35);
+}
+
+/* Override the root shell's solid bg-[var(--bg-base)] so the glowing blobs bleed through */
+[data-theme="vibeslop"] #root > div {
+  background: transparent;
+}
+
+[data-theme="vibeslop"] aside {
+  background: linear-gradient(165deg, rgba(126, 34, 206, 0.88) 0%, rgba(21, 5, 58, 0.92) 44%, rgba(0, 118, 168, 0.85) 82%, rgba(192, 38, 211, 0.9) 100%);
+  background-size: 200% 200%;
+  animation: vibeslop-bg-shift 6s linear infinite;
+  border-right: 3px solid #00f5ff;
+  box-shadow:
+    4px 0 26px rgba(255, 0, 204, 0.65),
+    8px 0 48px rgba(0, 245, 255, 0.4),
+    inset -2px 0 16px rgba(57, 255, 20, 0.45);
+  backdrop-filter: blur(16px) saturate(180%);
+}
+
+[data-theme="vibeslop"] header {
+  background: linear-gradient(90deg, rgba(255, 0, 204, 0.42) 0%, rgba(76, 29, 149, 0.88) 38%, rgba(6, 182, 212, 0.52) 72%, rgba(163, 230, 53, 0.4) 100%);
+  background-size: 240% 240%;
+  animation: vibeslop-bg-shift 5s ease infinite;
+  border-bottom: 3px solid #ff00cc;
+  box-shadow:
+    0 4px 24px rgba(0, 245, 255, 0.65),
+    0 0 36px rgba(255, 0, 204, 0.55),
+    inset 0 -2px 12px rgba(255, 247, 0, 0.45);
+  backdrop-filter: blur(18px) saturate(200%);
+}
+
+/* Spinning rainbow neon orb on the brand badge */
+[data-theme="vibeslop"] aside > div:first-child > div:first-child {
+  border-radius: 9999px;
+  border: 2px solid #fff700;
+  background: conic-gradient(from 0deg, #ff00cc, #00f5ff, #39ff14, #fff700, #a855f7, #ff00cc);
+  box-shadow:
+    0 0 14px #ff00cc,
+    0 0 26px #00f5ff,
+    0 0 38px #39ff14;
+  animation: vibeslop-hue-spin 2.4s linear infinite, vibeslop-wobble 1.6s ease-in-out infinite;
+}
+
+/* Gradient text + obligatory sparkles on headings and brand title */
+[data-theme="vibeslop"] h1,
+[data-theme="vibeslop"] h2,
+[data-theme="vibeslop"] h3,
+[data-theme="vibeslop"] aside > div:first-child span:first-child {
+  background: linear-gradient(90deg, #ff00cc, #fff700, #00f5ff, #39ff14, #ff00cc);
+  background-size: 240% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 800;
+  filter: drop-shadow(0 0 6px rgba(255, 0, 204, 0.9)) drop-shadow(0 0 14px rgba(0, 245, 255, 0.75));
+  animation: vibeslop-bg-shift 3.5s linear infinite;
+}
+
+[data-theme="vibeslop"] h1::after,
+[data-theme="vibeslop"] h3::after {
+  content: " ✨";
+  -webkit-text-fill-color: #fff700;
+  filter: drop-shadow(0 0 8px #ff00cc);
+}
+
+/* Over-tracked uppercase sidebar group labels */
+[data-theme="vibeslop"] aside nav > div > div:first-child {
+  text-transform: uppercase;
+  letter-spacing: 0.24em;
+  font-weight: 800;
+  color: #fff700;
+  text-shadow: 0 0 10px #ff00cc, 0 0 18px #fff700;
+}
+
+/* Chaotic glowing glassmorphic panels, modals, popovers, and toasts */
+[data-theme="vibeslop"] main section,
+[data-theme="vibeslop"] [role="dialog"] > div,
+[data-theme="vibeslop"] [role="listbox"],
+[data-theme="vibeslop"] header div.absolute.z-50,
+[data-theme="vibeslop"] .toast-item > div {
+  background: linear-gradient(
+    135deg,
+    rgba(139, 92, 246, 0.42) 0%,
+    rgba(24, 5, 58, 0.78) 45%,
+    rgba(236, 72, 153, 0.36) 78%,
+    rgba(6, 182, 212, 0.44) 100%
+  );
+  border: 2px solid #00f5ff;
+  border-radius: 22px 6px 22px 6px;
+  backdrop-filter: blur(20px) saturate(210%);
+  animation: vibeslop-glow-pulse 3.2s ease-in-out infinite;
+}
+
+/* Randomly clashing per-section colors and borders */
+[data-theme="vibeslop"] main section:nth-of-type(even) {
+  background: linear-gradient(
+    225deg,
+    rgba(6, 182, 212, 0.42) 0%,
+    rgba(30, 8, 66, 0.8) 50%,
+    rgba(163, 230, 53, 0.32) 85%,
+    rgba(255, 0, 204, 0.4) 100%
+  );
+  border: 2px dashed #fff700;
+  border-radius: 6px 24px 6px 24px;
+  box-shadow:
+    0 0 20px rgba(0, 245, 255, 0.72),
+    0 0 42px rgba(255, 247, 0, 0.4),
+    inset 0 0 22px rgba(255, 0, 204, 0.38);
+}
+
+[data-theme="vibeslop"] main section:nth-of-type(3n) {
+  background: linear-gradient(
+    315deg,
+    rgba(255, 0, 128, 0.44) 0%,
+    rgba(20, 4, 52, 0.82) 48%,
+    rgba(249, 115, 22, 0.38) 82%,
+    rgba(139, 92, 246, 0.48) 100%
+  );
+  border: 2px solid #39ff14;
+  box-shadow:
+    0 0 22px rgba(57, 255, 20, 0.65),
+    0 0 44px rgba(168, 85, 247, 0.55),
+    inset 0 0 20px rgba(0, 245, 255, 0.35);
+}
+
+/* Every button gets loud multi-stop gradients, pill chaos, and neon blooms */
+[data-theme="vibeslop"] button:not([role="switch"]) {
+  background-image: linear-gradient(115deg, rgba(168, 85, 247, 0.65), rgba(236, 72, 153, 0.62), rgba(6, 182, 212, 0.65));
+  background-size: 220% 220%;
+  border: 1.5px solid rgba(0, 245, 255, 0.85);
+  border-radius: 16px;
+  box-shadow:
+    0 0 12px rgba(255, 0, 204, 0.55),
+    0 0 22px rgba(0, 245, 255, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  text-shadow: 0 0 6px rgba(0, 0, 0, 0.8), 0 0 10px rgba(0, 245, 255, 0.65);
+}
+
+[data-theme="vibeslop"] button:not([role="switch"]):nth-of-type(even) {
+  background-image: linear-gradient(245deg, rgba(6, 182, 212, 0.62), rgba(124, 58, 237, 0.68), rgba(249, 115, 22, 0.55));
+  border-color: rgba(255, 247, 0, 0.85);
+  box-shadow:
+    0 0 12px rgba(0, 245, 255, 0.6),
+    0 0 22px rgba(57, 255, 20, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+[data-theme="vibeslop"] button:not([role="switch"]):nth-of-type(3n) {
+  background-image: linear-gradient(90deg, rgba(217, 70, 239, 0.72), rgba(57, 255, 20, 0.42), rgba(59, 130, 246, 0.72));
+  border-color: rgba(255, 0, 204, 0.9);
+  box-shadow:
+    0 0 14px rgba(57, 255, 20, 0.5),
+    0 0 24px rgba(255, 0, 204, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+[data-theme="vibeslop"] button:not(:disabled):not([role="switch"]):hover {
+  background-position: 100% 50%;
+  border-color: #39ff14;
+  box-shadow:
+    0 0 18px #39ff14,
+    0 0 34px #ff00cc,
+    0 0 52px #00f5ff;
+  transform: translateY(-2px) rotate(-0.75deg);
+}
+
+/* Primary Launch CTA goes full nuclear rainbow */
+[data-theme="vibeslop"] header > div:last-child > button:last-child {
+  background-image: linear-gradient(90deg, #ff00cc, #a855f7, #00f5ff, #39ff14, #fff700, #ff00cc);
+  background-size: 300% 100%;
+  color: #140028;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 2px solid #ffffff;
+  border-radius: 9999px;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 0 16px #ff00cc,
+    0 0 32px #00f5ff,
+    0 0 48px #39ff14;
+  animation: vibeslop-bg-shift 2.5s linear infinite;
+}
+
+/* Active sidebar nav button glows like a radioactive neon sign */
+[data-theme="vibeslop"] aside nav button:has(> span[aria-hidden="true"]) {
+  border: 2px solid #fff700;
+  box-shadow:
+    0 0 16px #ff00cc,
+    0 0 30px #00f5ff,
+    inset 0 0 16px rgba(255, 247, 0, 0.45);
+}
+
+[data-theme="vibeslop"] aside nav button > span[aria-hidden="true"] {
+  width: 5px;
+  background: linear-gradient(180deg, #ff00cc, #fff700, #00f5ff, #39ff14);
+  box-shadow: 0 0 12px #fff700, 0 0 22px #ff00cc;
+}
+
+/* Glowing inputs, selects, and toggle switches */
+[data-theme="vibeslop"] input:not([type="checkbox"]),
+[data-theme="vibeslop"] textarea,
+[data-theme="vibeslop"] select {
+  background: linear-gradient(90deg, rgba(35, 0, 75, 0.9), rgba(10, 40, 82, 0.85));
+  border: 2px solid #ff00cc;
+  border-radius: 14px;
+  color: #fff700;
+  box-shadow:
+    0 0 12px rgba(0, 245, 255, 0.55),
+    inset 0 0 10px rgba(255, 0, 204, 0.45);
+}
+
+[data-theme="vibeslop"] button[role="switch"] {
+  border: 1.5px solid #00f5ff;
+  box-shadow: 0 0 12px #ff00cc, 0 0 20px #00f5ff;
+}
+
+/* Neon drop-shadow bloom on all icons */
+[data-theme="vibeslop"] svg {
+  filter: drop-shadow(0 0 5px #00f5ff) drop-shadow(0 0 10px #ff00cc);
+}
+
+/* Radioactive tooltip bubbles */
+[data-theme="vibeslop"] .tooltip-bubble {
+  background: linear-gradient(135deg, #ff00cc, #7e22ce, #00f5ff);
+  border: 2px solid #fff700;
+  box-shadow: 0 0 16px #ff00cc, 0 0 28px #00f5ff;
+  color: #ffffff;
+}
+
+/* Hideous rainbow scrollbar */
+[data-theme="vibeslop"] ::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+[data-theme="vibeslop"] ::-webkit-scrollbar-track {
+  background: linear-gradient(180deg, #1a0038, #062b4d, #3b0054);
+  border-left: 1px solid #ff00cc;
+}
+[data-theme="vibeslop"] ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #ff00cc 0%, #fff700 35%, #39ff14 68%, #00f5ff 100%);
+  border-radius: 9999px;
+  border: 2px solid #1a0038;
+  box-shadow: 0 0 12px #ff00cc;
+}
+[data-theme="vibeslop"] ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #00f5ff, #ff00cc, #fff700);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -477,8 +811,27 @@ button[role="switch"]:not(:disabled):active > span {
 @media (prefers-reduced-motion: reduce) {
   [data-theme="materia"] aside nav button::before,
   [data-theme="materia"] header div.absolute.z-50 button::before,
+  [data-theme="vibeslop"] body,
+  [data-theme="vibeslop"] #root,
+  [data-theme="vibeslop"] aside,
+  [data-theme="vibeslop"] header,
+  [data-theme="vibeslop"] aside > div:first-child > div:first-child,
+  [data-theme="vibeslop"] h1,
+  [data-theme="vibeslop"] h2,
+  [data-theme="vibeslop"] h3,
+  [data-theme="vibeslop"] aside > div:first-child span:first-child,
+  [data-theme="vibeslop"] main section,
+  [data-theme="vibeslop"] [role="dialog"] > div,
+  [data-theme="vibeslop"] [role="listbox"],
+  [data-theme="vibeslop"] header div.absolute.z-50,
+  [data-theme="vibeslop"] .toast-item > div,
+  [data-theme="vibeslop"] header > div:last-child > button:last-child,
   .skeleton-pulse {
     animation: none;
+  }
+
+  [data-theme="vibeslop"] button:not(:disabled):not([role="switch"]):hover {
+    transform: none;
   }
 
   button:not(:disabled):not([role="option"]):not([role="switch"]):active,

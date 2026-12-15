@@ -158,15 +158,17 @@ describe("format helpers", () => {
 });
 
 describe("themes", () => {
-  test("includes oled, tokyonight, catppuccin and falls back removed graphite-sky to slate-cobalt", () => {
+  test("includes oled, tokyonight, catppuccin, vibeslop and falls back removed graphite-sky to slate-cobalt", () => {
     const ids = THEMES.map((t) => t.id);
     expect(ids).toContain("oled");
     expect(ids).toContain("tokyonight");
     expect(ids).toContain("catppuccin");
+    expect(ids).toContain("vibeslop");
     expect(ids).not.toContain("graphite-sky");
     expect(resolveThemeId("oled")).toBe("oled");
     expect(resolveThemeId("tokyonight")).toBe("tokyonight");
     expect(resolveThemeId("catppuccin")).toBe("catppuccin");
+    expect(resolveThemeId("vibeslop")).toBe("vibeslop");
     expect(resolveThemeId("graphite-sky")).toBe("slate-cobalt");
   });
 });
