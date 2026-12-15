@@ -1,6 +1,6 @@
 # Universal Will Launcher
 
-A native Linux mod manager for Unreal Engine 4 & 5 games inspired by [Unverum](https://github.com/TekkaGB/Unverum) and [Deadlock Mod Manager](https://docs.deadlockmods.app/). Built to run seamlessly as a standalone Appimage without the hassle of some other solutions.
+A native Linux mod manager for Unreal Engine 4 & 5 games. Built to run seamlessly as a standalone Appimage without the hassle of some other solutions.
 
 ## Features
 
