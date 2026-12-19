@@ -1,4 +1,3 @@
-use crate::games::find_definition_by_id;
 use crate::models::{
     AddedGameResult, AppSettings, AppStateData, CreatedProfileResult, GameLoadoutState,
     GameSettingsPatch, ImportedProfileResult, InstalledGame, InstalledModResult,
@@ -368,7 +367,7 @@ impl AppState {
     pub fn delete_single_mod(
         &self,
         mod_id: &str,
-    ) -> Result<(PathBuf, PathBuf, GameLoadoutState), String> {
+    ) -> Result<(PathBuf, Vec<PathBuf>, GameLoadoutState), String> {
         let mut data = self.lock();
         let pos = data
             .mods
@@ -381,9 +380,9 @@ impl AppState {
         normalize_game_mod_priorities(&mut data, &removed.game_id);
         sync_active_profile_from_mods(&mut data, &removed.game_id);
         self.save(&data)?;
-        let mods_root = resolve_mods_root_path(&data.settings);
+        let allowed_roots = allowed_mods_roots(&data.settings);
         let loadout = build_loadout_state(&data, &removed.game_id);
-        Ok((PathBuf::from(removed.folder_path), mods_root, loadout))
+        Ok((PathBuf::from(removed.folder_path), allowed_roots, loadout))
     }
 
     pub fn bulk_set_mods_enabled(
@@ -410,7 +409,7 @@ impl AppState {
         &self,
         game_id: &str,
         mod_ids: &[String],
-    ) -> Result<(Vec<PathBuf>, PathBuf, GameLoadoutState), String> {
+    ) -> Result<(Vec<PathBuf>, Vec<PathBuf>, GameLoadoutState), String> {
         let id_set: HashSet<String> = mod_ids.iter().cloned().collect();
         let mut data = self.lock();
         let mut paths = Vec::new();
@@ -426,9 +425,9 @@ impl AppState {
         normalize_game_mod_priorities(&mut data, game_id);
         sync_active_profile_from_mods(&mut data, game_id);
         self.save(&data)?;
-        let mods_root = resolve_mods_root_path(&data.settings);
+        let allowed_roots = allowed_mods_roots(&data.settings);
         let loadout = build_loadout_state(&data, game_id);
-        Ok((paths, mods_root, loadout))
+        Ok((paths, allowed_roots, loadout))
     }
 
     pub fn create_profile(
@@ -728,12 +727,6 @@ pub fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<Insta
             if ex.gamebanana_id.is_none() {
                 ex.gamebanana_id = sc.gamebanana_id;
             }
-            if ex.required_mod_args.is_empty() && !sc.required_mod_args.is_empty() {
-                ex.required_mod_args = sc.required_mod_args;
-            }
-            if ex.required_dll_overrides.is_empty() && !sc.required_dll_overrides.is_empty() {
-                ex.required_dll_overrides = sc.required_dll_overrides;
-            }
             if ex.proton_launch_hint.is_none() {
                 ex.proton_launch_hint = sc.proton_launch_hint;
             }
@@ -742,21 +735,14 @@ pub fn merge_scanned_games(existing: &mut Vec<InstalledGame>, scanned: Vec<Insta
         }
     }
 
-    // Backfill required_mod_args on previously saved games, and migrate old GGST default
-    // (`-fileopenlog` caused Steam optional-parameter prompts & Proton launch issues on Strive).
+    // Migrate old GGST default (`-fileopenlog` caused Steam optional-parameter prompts & Proton
+    // launch issues on Strive) without restoring intentionally cleared args/overrides.
     for g in existing.iter_mut() {
         if g.definition_id.as_deref() == Some("ggst")
             && g.required_mod_args.len() == 1
             && g.required_mod_args[0].eq_ignore_ascii_case("-fileopenlog")
         {
             g.required_mod_args.clear();
-        }
-        if g.required_mod_args.is_empty() {
-            if let Some(ref def_id) = g.definition_id {
-                if let Some(def) = find_definition_by_id(def_id) {
-                    g.required_mod_args = def.required_mod_args.clone();
-                }
-            }
         }
     }
 
@@ -799,6 +785,17 @@ pub fn resolve_mods_root_path(settings: &AppSettings) -> PathBuf {
         }
     }
     mods_root_path()
+}
+
+/// Return deduplicated candidate mods roots (active configured root and default root)
+/// so older mods remain removable and replaceable after `custom_mods_dir` changes.
+pub fn allowed_mods_roots(settings: &AppSettings) -> Vec<PathBuf> {
+    let mut roots = vec![resolve_mods_root_path(settings)];
+    let default_root = mods_root_path();
+    if !roots.contains(&default_root) {
+        roots.push(default_root);
+    }
+    roots
 }
 
 pub fn resolve_mods_root_dir(settings: &AppSettings) -> PathBuf {
@@ -1576,5 +1573,60 @@ mod tests {
         assert_eq!(g.executable_path.as_deref(), Some("/new/ssd/GGST/GGST.exe"));
         assert!(g.uses_sig);
         assert!(g.uses_utoc);
+    }
+
+    #[test]
+    fn merge_scanned_games_preserves_cleared_required_mod_args_and_overrides() {
+        let mut saved = sample_game("ggst", "/games/GGST");
+        saved.required_mod_args.clear();
+        saved.required_dll_overrides.clear();
+
+        let mut scanned_existing = sample_game("ggst", "/games/GGST");
+        scanned_existing.required_mod_args = vec!["-fileopenlog".into()];
+        scanned_existing.required_dll_overrides = vec!["dwmapi".into()];
+
+        let mut scanned_new = sample_game("tekken8", "/games/TEKKEN 8");
+        scanned_new.required_mod_args = vec!["-fileopenlog".into()];
+        scanned_new.required_dll_overrides = vec!["dwmapi".into()];
+
+        let mut existing = vec![saved];
+        merge_scanned_games(&mut existing, vec![scanned_existing, scanned_new]);
+
+        let ggst = existing.iter().find(|g| g.id == "ggst").unwrap();
+        assert!(ggst.required_mod_args.is_empty());
+        assert!(ggst.required_dll_overrides.is_empty());
+
+        let tekken = existing.iter().find(|g| g.id == "tekken8").unwrap();
+        assert_eq!(tekken.required_mod_args, vec!["-fileopenlog"]);
+        assert_eq!(tekken.required_dll_overrides, vec!["dwmapi"]);
+    }
+
+    #[test]
+    fn allowed_mods_roots_deduplicates_and_delete_returns_both_roots() {
+        let tmp = std::env::temp_dir().join(format!("unverum-roots-{}", uuid::Uuid::new_v4()));
+        let custom = tmp.join("custom_mods");
+
+        let mut settings = AppSettings::default();
+        assert_eq!(allowed_mods_roots(&settings), vec![mods_root_path()]);
+
+        settings.custom_mods_dir = Some(custom.to_string_lossy().into());
+        assert_eq!(
+            allowed_mods_roots(&settings),
+            vec![custom.clone(), mods_root_path()]
+        );
+
+        let store = AppState::with_path(tmp.join("state.json"));
+        store.update_settings(settings).unwrap();
+        store.upsert_custom_game(sample_game("ggst", "/games/GGST")).unwrap();
+        store.add_mod("ggst", sample_mod("m1", "ggst", "M1", 0)).unwrap();
+        store.add_mod("ggst", sample_mod("m2", "ggst", "M2", 1)).unwrap();
+
+        let (_, single_roots, _) = store.delete_single_mod("m1").unwrap();
+        assert_eq!(single_roots, vec![custom.clone(), mods_root_path()]);
+
+        let (_, bulk_roots, _) = store.bulk_delete_mods("ggst", &["m2".into()]).unwrap();
+        assert_eq!(bulk_roots, vec![custom, mods_root_path()]);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

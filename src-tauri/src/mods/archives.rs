@@ -1,3 +1,4 @@
+use super::{is_logic_mods_dir_name, is_ue4ss_dir_name};
 use crate::host_env::{clean_external_command, find_bundled_or_path};
 use std::fs;
 use std::io;
@@ -56,10 +57,10 @@ fn is_archive_path(path: &Path) -> bool {
 }
 
 fn has_recognizable_mod_files(dir: &Path) -> bool {
-    for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(dir).min_depth(1).into_iter().filter_map(|e| e.ok()) {
         if entry.file_type().is_dir() {
-            let dname = entry.file_name().to_string_lossy().to_lowercase();
-            if dname.ends_with("ue4ss") || dname.ends_with("logicmods") {
+            let dname = entry.file_name().to_string_lossy();
+            if is_ue4ss_dir_name(&dname) || is_logic_mods_dir_name(&dname) {
                 return true;
             }
             continue;

@@ -69,6 +69,7 @@ pub fn run() {
             commands::bulk_set_mods_enabled,
             commands::bulk_delete_mods,
             commands::get_mod_conflicts,
+            commands::check_deploy_up_to_date,
             commands::deploy_game_mods,
             commands::launch_game_cmd,
             commands::create_profile,

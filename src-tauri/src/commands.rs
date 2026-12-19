@@ -12,15 +12,15 @@ use crate::models::{
 };
 use crate::mods::{
     deploy_mods, detect_conflicts, extract_or_import_source, inspect_mod_folder,
-    install_ue4ss_archive_into, preserve_mod_fields_on_replace,
+    install_ue4ss_archive_into, is_deploy_up_to_date, preserve_mod_fields_on_replace,
     replace_mod_folder_and_preserve_state, safe_remove_mod_dirs_within, split_category_parts,
     unique_mod_destination_in, update_mod_json_categories, write_mod_metadata_json,
     UnverumModJson,
 };
 use crate::steam;
 use crate::storage::{
-    app_data_dir, compute_all_deploy_slots, resolve_game_mods_dir, resolve_mods_root_dir,
-    resolve_mods_root_path, AppState,
+    allowed_mods_roots, app_data_dir, compute_all_deploy_slots, resolve_game_mods_dir,
+    resolve_mods_root_dir, resolve_mods_root_path, AppState,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -316,10 +316,10 @@ pub async fn delete_mod(
     state: State<'_, AppState>,
     mod_id: String,
 ) -> Result<GameLoadoutState, String> {
-    let (path_to_remove, mods_root, loadout) = state.delete_single_mod(&mod_id)?;
+    let (path_to_remove, allowed_roots, loadout) = state.delete_single_mod(&mod_id)?;
 
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        safe_remove_mod_dirs_within(&[path_to_remove], &mods_root);
+        safe_remove_mod_dirs_within(&[path_to_remove], &allowed_roots);
     })
     .await;
 
@@ -342,10 +342,10 @@ pub async fn bulk_delete_mods(
     game_id: String,
     mod_ids: Vec<String>,
 ) -> Result<GameLoadoutState, String> {
-    let (paths_to_remove, mods_root, loadout) = state.bulk_delete_mods(&game_id, &mod_ids)?;
+    let (paths_to_remove, allowed_roots, loadout) = state.bulk_delete_mods(&game_id, &mod_ids)?;
 
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        safe_remove_mod_dirs_within(&paths_to_remove, &mods_root);
+        safe_remove_mod_dirs_within(&paths_to_remove, &allowed_roots);
     })
     .await;
 
@@ -367,6 +367,33 @@ pub async fn get_mod_conflicts(
     tauri::async_runtime::spawn_blocking(move || detect_conflicts(&game_mods))
         .await
         .map_err(|e| format!("Conflict scan failed: {}", e))
+}
+
+#[tauri::command]
+pub async fn check_deploy_up_to_date(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<bool, String> {
+    let (game, game_mods, deploy_mode) = state.read(|data| {
+        let game = data
+            .games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?;
+        let game_mods: Vec<ModItem> = data
+            .mods
+            .iter()
+            .filter(|m| m.game_id == game_id)
+            .cloned()
+            .collect();
+        Ok::<_, String>((game, game_mods, data.settings.deploy_mode.clone()))
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        is_deploy_up_to_date(&game, &game_mods, &deploy_mode)
+    })
+    .await
+    .map_err(|e| format!("Deploy status check failed: {}", e))
 }
 
 #[tauri::command]
@@ -512,11 +539,22 @@ pub fn update_settings(
 }
 
 #[tauri::command]
-pub fn open_path_in_file_manager(path: String) -> Result<(), String> {
+pub fn open_path_in_file_manager(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
     let p = Path::new(&path);
     if !p.exists() {
-        fs::create_dir_all(p)
-            .map_err(|e| format!("Path does not exist and could not be created: {}", e))?;
+        let configured_mods_root = state.read(|data| resolve_mods_root_path(&data.settings));
+        let is_configured_root = p == configured_mods_root;
+        let is_tilde_mods_in_existing_parent = p.file_name() == Some(std::ffi::OsStr::new("~mods"))
+            && p.parent().is_some_and(Path::is_dir);
+        if is_configured_root || is_tilde_mods_in_existing_parent {
+            fs::create_dir_all(p)
+                .map_err(|e| format!("Path does not exist and could not be created: {}", e))?;
+        } else {
+            return Err(format!("Folder does not exist: {}", path));
+        }
     }
     clean_external_command("xdg-open")
         .arg(&path)
@@ -653,8 +691,9 @@ pub async fn gb_download_and_install(
     file: GameBananaFile,
     replace_mod_id: Option<String>,
 ) -> Result<InstalledModResult, String> {
-    let (existing_target, mods_root, game_mods_base) = state.read(|data| {
+    let (existing_target, mods_root, allowed_roots, game_mods_base) = state.read(|data| {
         let mods_root = resolve_mods_root_dir(&data.settings);
+        let allowed_roots = allowed_mods_roots(&data.settings);
         let game_mods_base = resolve_game_mods_dir(&data.settings, &game_id);
         let existing_target = if let Some(ref target_id) = replace_mod_id {
             let found = data
@@ -667,7 +706,7 @@ pub async fn gb_download_and_install(
         } else {
             None
         };
-        Ok::<_, String>((existing_target, mods_root, game_mods_base))
+        Ok::<_, String>((existing_target, mods_root, allowed_roots, game_mods_base))
     })?;
 
     let task_id = format!("dl-{}", &uuid::Uuid::new_v4().to_string()[..8]);
@@ -726,7 +765,25 @@ pub async fn gb_download_and_install(
     let date_updated = mod_summary.date_updated;
     let extract_and_inspect = tauri::async_runtime::spawn_blocking(move || {
         if let Some(existing) = existing_target {
-            let staging_dir = game_mods_base
+            let existing_path = Path::new(&existing.folder_path);
+            let staging_parent = if existing_path.is_dir() {
+                existing_path
+                    .parent()
+                    .filter(|parent| {
+                        let Ok(canon_parent) = fs::canonicalize(parent) else {
+                            return false;
+                        };
+                        allowed_roots.iter().any(|root| {
+                            fs::canonicalize(root)
+                                .map(|canon_root| canon_parent.starts_with(canon_root))
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(&game_mods_base)
+            } else {
+                &game_mods_base
+            };
+            let staging_dir = staging_parent
                 .join(format!(".staging-{}", &uuid::Uuid::new_v4().to_string()[..8]));
             let extract_res = extract_or_import_source(&archive_path, &staging_dir);
             let _ = fs::remove_file(&archive_path);
@@ -737,6 +794,7 @@ pub async fn gb_download_and_install(
             replace_mod_folder_and_preserve_state(
                 &existing,
                 &staging_dir,
+                &allowed_roots,
                 &mods_root,
                 meta,
                 date_updated,
@@ -772,12 +830,18 @@ pub async fn gb_download_and_install(
         }
     };
 
-    let result = state.replace_or_add_mod(
+    let result = match state.replace_or_add_mod(
         &game_id,
         item,
         replace_mod_id.as_deref(),
         |existing, replaced| preserve_mod_fields_on_replace(existing, replaced, date_updated),
-    )?;
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            reporter.failed(file.file_size, err.clone());
+            return Err(err);
+        }
+    };
 
     reporter.completed();
 
