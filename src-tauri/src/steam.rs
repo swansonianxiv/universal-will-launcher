@@ -1072,6 +1072,21 @@ pub fn merge_steam_launch_options(existing: &str, spec: &LaunchOptionsSpec<'_>) 
 
     let mut merged = trimmed.to_string();
 
+    if !merged.contains("%command%") {
+        if let Some(caps) = wine_dll_overrides_regex().captures(&merged) {
+            let full = caps.get(0).unwrap();
+            let prefix = merged[..full.end()].trim();
+            let rest = merged[full.end()..].trim();
+            merged = if rest.is_empty() {
+                format!("{} %command%", prefix)
+            } else {
+                format!("{} %command% {}", prefix, rest)
+            };
+        } else {
+            merged = format!("%command% {}", merged);
+        }
+    }
+
     let missing_dlls: Vec<String> = spec
         .effective_dlls
         .iter()
@@ -1095,7 +1110,10 @@ pub fn merge_steam_launch_options(existing: &str, spec: &LaunchOptionsSpec<'_>) 
             let replacement = format!("WINEDLLOVERRIDES=\"{}\"", combined);
             merged.replace_range(full.start()..full.end(), &replacement);
         } else {
-            merged = format!("WINEDLLOVERRIDES=\"{}\" {}", missing_dlls.join(";"), merged);
+            insert_before_command(
+                &mut merged,
+                &format!("WINEDLLOVERRIDES=\"{}\"", missing_dlls.join(";")),
+            );
         }
     }
 
@@ -1106,22 +1124,7 @@ pub fn merge_steam_launch_options(existing: &str, spec: &LaunchOptionsSpec<'_>) 
         .map(|(k, v)| format_env_assignment(k, v))
         .collect();
     if !missing_env.is_empty() {
-        merged = format!("{} {}", missing_env.join(" "), merged);
-    }
-
-    if !merged.contains("%command%") {
-        if let Some(caps) = wine_dll_overrides_regex().captures(&merged) {
-            let full = caps.get(0).unwrap();
-            let prefix = merged[..full.end()].trim();
-            let rest = merged[full.end()..].trim();
-            merged = if rest.is_empty() {
-                format!("{} %command%", prefix)
-            } else {
-                format!("{} %command% {}", prefix, rest)
-            };
-        } else {
-            merged = format!("%command% {}", merged);
-        }
+        insert_before_command(&mut merged, &missing_env.join(" "));
     }
 
     if spec.use_gamemode && !has_wrapper_token(&merged, "gamemoderun") {
@@ -1398,6 +1401,26 @@ mod tests {
 
         let raw = r#"FOO="C:\Games\Test" %command%"#;
         assert_eq!(unescape_vdf_string(&escape_vdf_string(raw)), raw);
+    }
+
+    #[test]
+    fn merge_steam_launch_options_places_extra_env_before_command_without_overrides() {
+        let extra = vec![("PROTON_ENABLE_NVAPI".into(), "1".into())];
+        let spec = LaunchOptionsSpec {
+            extra_env: &extra,
+            ..Default::default()
+        };
+        let merged = merge_steam_launch_options("-dx11", &spec);
+        assert_eq!(merged, "PROTON_ENABLE_NVAPI=1 %command% -dx11");
+
+        let merged_twice = merge_steam_launch_options(&merged, &spec);
+        assert_eq!(merged_twice, merged);
+
+        let vdf = format!(
+            "\"UserLocalConfigStore\"\n{{\n\t\"Software\"\n\t{{\n\t\t\"Valve\"\n\t\t{{\n\t\t\t\"Steam\"\n\t\t\t{{\n\t\t\t\t\"apps\"\n\t\t\t\t{{\n\t\t\t\t\t\"2157560\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"{}\"\n\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n",
+            escape_vdf_string(&merged)
+        );
+        assert!(check_localconfig_synced_in_text(&vdf, "2157560", &spec));
     }
 
     #[test]

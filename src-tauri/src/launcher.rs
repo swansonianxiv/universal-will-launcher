@@ -1,4 +1,6 @@
-use crate::games::{eac_bypass_executables, preferred_direct_proton_exe};
+use crate::games::{
+    eac_bypass_executables, find_definition_by_id, preferred_direct_proton_exe,
+};
 use crate::host_env::{clean_external_command, find_in_path};
 use crate::models::{
     DeployMode, GameHealthStatus, InstalledGame, LaunchMode, ModItem, ModdedLaunchPlan,
@@ -194,7 +196,67 @@ fn resolve_target_executable(
             }
         }
     }
+    if !modded {
+        if let Some((source_exe, bypass_exe)) = eac_bypass_executables(game.definition_id.as_deref())
+        {
+            let saved_is_bypass = game.executable_path.as_deref().is_some_and(|p| {
+                let lower_p = p.to_ascii_lowercase();
+                let lower_bypass = bypass_exe.to_ascii_lowercase();
+                lower_p == lower_bypass
+                    || lower_p.ends_with(&format!("/{}", lower_bypass))
+                    || lower_p.ends_with(&format!("\\{}", lower_bypass))
+            });
+            if saved_is_bypass {
+                let install_dir = Path::new(&game.install_dir);
+                if let Some(def) = game.definition_id.as_deref().and_then(find_definition_by_id) {
+                    for exe_name in &def.executable_names {
+                        let is_bypass = Path::new(exe_name)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case(bypass_exe));
+                        if !is_bypass {
+                            let candidate = install_dir.join(exe_name);
+                            if candidate.is_file() {
+                                return Some(candidate);
+                            }
+                        }
+                    }
+                }
+                if let Some(ref bin) = game.binaries_dir {
+                    let source_candidate = Path::new(bin).join(source_exe);
+                    if source_candidate.is_file() {
+                        return Some(source_candidate);
+                    }
+                }
+            }
+        }
+    }
     game.executable_path.as_ref().map(PathBuf::from)
+}
+
+fn format_launch_prefix(
+    game: &InstalledGame,
+    wine_dll_env: Option<&str>,
+    extra_env_pairs: &[(String, String)],
+) -> String {
+    let mut prefix_parts: Vec<String> = extra_env_pairs
+        .iter()
+        .map(|(k, v)| format_env_assignment(k, v))
+        .collect();
+    if let Some(e) = wine_dll_env {
+        prefix_parts.push(format!("WINEDLLOVERRIDES=\"{}\"", e));
+    }
+    if game.use_gamemode {
+        prefix_parts.push("gamemoderun".into());
+    }
+    if game.use_mangohud {
+        prefix_parts.push("mangohud".into());
+    }
+    if prefix_parts.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", prefix_parts.join(" "))
+    }
 }
 
 /// Shared Direct Proton preview formatter used by both explicit `DirectProton` and `Auto` modes
@@ -210,30 +272,33 @@ fn format_direct_proton_preview(
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| "game.exe".into());
 
-    let mut prefix_parts: Vec<String> = extra_env_pairs
-        .iter()
-        .map(|(k, v)| format_env_assignment(k, v))
-        .collect();
-    if let Some(e) = wine_dll_env {
-        prefix_parts.push(format!("WINEDLLOVERRIDES=\"{}\"", e));
-    }
-    if game.use_gamemode {
-        prefix_parts.push("gamemoderun".into());
-    }
-    if game.use_mangohud {
-        prefix_parts.push("mangohud".into());
-    }
-    let env_prefix = if prefix_parts.is_empty() {
-        String::new()
-    } else {
-        format!("{} ", prefix_parts.join(" "))
-    };
+    let env_prefix = format_launch_prefix(game, wine_dll_env, extra_env_pairs);
     let args_suffix = if forced_args.is_empty() {
         String::new()
     } else {
         format!(" {}", forced_args.join(" "))
     };
     format!("{}[{}] run {}{}", env_prefix, proton_name, exe_str, args_suffix)
+}
+
+/// Shared Custom Command preview formatter used by both explicit `CustomCommand` and `Auto` modes
+/// so preview and execution never drift on gamemode, MangoHud, extra env vars, or forced args.
+fn format_custom_command_preview(
+    game: &InstalledGame,
+    cmd: &str,
+    forced_args: &[String],
+    wine_dll_env: Option<&str>,
+    extra_env_pairs: &[(String, String)],
+) -> String {
+    let env_prefix = format_launch_prefix(game, wine_dll_env, extra_env_pairs);
+    let mut full_cmd = cmd.to_string();
+    for a in forced_args {
+        if !full_cmd.contains(a) {
+            full_cmd.push(' ');
+            full_cmd.push_str(a);
+        }
+    }
+    format!("{}{}", env_prefix, full_cmd)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,13 +367,17 @@ fn build_resolved_launch(
         LaunchMode::CustomCommand => {
             let cmd = game
                 .custom_launch_command
-                .clone()
-                .unwrap_or_else(|| "<not configured>".into());
-            let preview = if let Some(ref env) = wine_dll_overrides_env {
-                format!("WINEDLLOVERRIDES=\"{}\" {}", env, cmd)
-            } else {
-                cmd
-            };
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("<not configured>");
+            let preview = format_custom_command_preview(
+                game,
+                cmd,
+                &forced_args,
+                wine_dll_overrides_env.as_deref(),
+                &extra_env_pairs,
+            );
             (
                 ResolvedMode::CustomCommand,
                 preview,
@@ -355,11 +424,13 @@ fn build_resolved_launch(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let preview = if let Some(ref env) = wine_dll_overrides_env {
-                    format!("WINEDLLOVERRIDES=\"{}\" {}", env, custom)
-                } else {
-                    custom.to_string()
-                };
+                let preview = format_custom_command_preview(
+                    game,
+                    custom,
+                    &forced_args,
+                    wine_dll_overrides_env.as_deref(),
+                    &extra_env_pairs,
+                );
                 (
                     ResolvedMode::CustomCommand,
                     preview,
@@ -870,6 +941,33 @@ fn build_steam_spawn_spec(
     )
 }
 
+fn wrap_with_tools(
+    tools: &HostTools,
+    base_prog: PathBuf,
+    base_args: Vec<OsString>,
+) -> (PathBuf, Vec<OsString>) {
+    let mut prefixes = Vec::new();
+    if let Some(ref gm) = tools.gamemoderun {
+        prefixes.push(gm.clone());
+    }
+    if let Some(ref mh) = tools.mangohud {
+        prefixes.push(mh.clone());
+    }
+
+    if let Some(first) = prefixes.first() {
+        let mut full_args: Vec<OsString> = prefixes
+            .iter()
+            .skip(1)
+            .map(|p| p.as_os_str().to_os_string())
+            .collect();
+        full_args.push(base_prog.as_os_str().to_os_string());
+        full_args.extend(base_args);
+        (first.clone(), full_args)
+    } else {
+        (base_prog, base_args)
+    }
+}
+
 fn build_direct_proton_spawn_spec(
     game: &InstalledGame,
     proton: &DetectedProton,
@@ -917,26 +1015,7 @@ fn build_direct_proton_spawn_spec(
         base_args.push(a.into());
     }
 
-    let mut prefixes = Vec::new();
-    if let Some(ref gm) = tools.gamemoderun {
-        prefixes.push(gm.clone());
-    }
-    if let Some(ref mh) = tools.mangohud {
-        prefixes.push(mh.clone());
-    }
-
-    let (program, args) = if let Some(first) = prefixes.first() {
-        let mut full_args: Vec<OsString> = prefixes
-            .iter()
-            .skip(1)
-            .map(|p| p.as_os_str().to_os_string())
-            .collect();
-        full_args.push(base_prog.as_os_str().to_os_string());
-        full_args.extend(base_args);
-        (first.clone(), full_args)
-    } else {
-        (base_prog, base_args)
-    };
+    let (program, args) = wrap_with_tools(tools, base_prog, base_args);
 
     let mut envs: Vec<(String, OsString)> = Vec::new();
     if tools.sniper_entry.is_none() && tools.umu_run.is_some() {
@@ -1036,15 +1115,24 @@ fn execute_resolved_launch(
                     }
                 }
             }
-            let mut envs = Vec::new();
+            let mut envs: Vec<(String, OsString)> = resolved
+                .extra_env_pairs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.into()))
+                .collect();
             if modded {
                 if let Some(ref dlls) = resolved.plan.wine_dll_overrides_env {
                     envs.push(("WINEDLLOVERRIDES".into(), dlls.into()));
                 }
             }
+            let (program, args) = wrap_with_tools(
+                tools,
+                PathBuf::from("sh"),
+                vec!["-c".into(), full_cmd.into()],
+            );
             runner.spawn(&SpawnSpec {
-                program: PathBuf::from("sh"),
-                args: vec!["-c".into(), full_cmd.into()],
+                program,
+                args,
                 envs,
                 cwd: None,
                 check_early_exit: false,
@@ -1395,6 +1483,101 @@ mod tests {
         assert_eq!(resolve_target_executable(&game, false, true), Some(std_exe));
         assert_eq!(resolve_target_executable(&game, true, true), Some(eac_nop));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dbfz_vanilla_avoids_eac_bypass_in_rescan_and_saved_state() {
+        let tmp = std::env::temp_dir().join(format!("unverum-dbfz-rescan-{}", uuid::Uuid::new_v4()));
+        let paks = tmp.join("RED/Content/Paks");
+        let bin_dir = tmp.join("RED/Binaries/Win64");
+        fs::create_dir_all(&paks).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        let std_exe = tmp.join("DBFighterZ.exe");
+        let shipping_exe = bin_dir.join("RED-Win64-Shipping.exe");
+        let eac_nop = bin_dir.join("RED-Win64-Shipping-eac-nop-loaded.exe");
+        fs::write(&std_exe, b"STD").unwrap();
+        fs::write(&shipping_exe, b"SHIP").unwrap();
+        fs::write(&eac_nop, b"NOP").unwrap();
+
+        let dbfz_def = find_definition_by_id("dbfz").expect("dbfz catalog entry");
+        let (_, _, _, detected_exe, _, _) =
+            crate::games::resolve_ue_structure(&tmp, Some(dbfz_def)).expect("should resolve dbfz");
+        assert_eq!(detected_exe, Some(std_exe.clone()));
+
+        let mut game = base_game("dbfz", Some("678950"));
+        game.install_dir = tmp.to_string_lossy().into();
+        game.binaries_dir = Some(bin_dir.to_string_lossy().into());
+        game.executable_path = Some(eac_nop.to_string_lossy().into());
+        game.has_eac = true;
+
+        assert_eq!(resolve_target_executable(&game, false, true), Some(std_exe));
+        assert_eq!(resolve_target_executable(&game, true, true), Some(eac_nop.clone()));
+
+        // If DBFighterZ.exe is absent, fall back to RED-Win64-Shipping.exe.
+        fs::remove_file(tmp.join("DBFighterZ.exe")).unwrap();
+        assert_eq!(
+            resolve_target_executable(&game, false, true),
+            Some(shipping_exe)
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn custom_command_preview_and_spawn_include_extra_env_dlls_gamemode_and_mangohud() {
+        let mut game = base_game("ggst", Some("1384160"));
+        game.launch_mode = LaunchMode::CustomCommand;
+        game.custom_launch_command = Some("umu-run /games/GGST.exe".into());
+        game.required_mod_args = vec!["-fileopenlog".into()];
+        game.required_dll_overrides = vec!["dwmapi".into()];
+        game.use_gamemode = true;
+        game.use_mangohud = true;
+        game.extra_env = "PROTON_ENABLE_NVAPI=1".into();
+
+        let resolved = build_resolved_launch(&game, None, false);
+        assert_eq!(resolved.plan.effective_mode, "custom-command");
+        assert_eq!(
+            resolved.plan.command_preview,
+            "PROTON_ENABLE_NVAPI=1 WINEDLLOVERRIDES=\"dwmapi=n,b\" gamemoderun mangohud umu-run /games/GGST.exe -fileopenlog"
+        );
+
+        let mut auto_game = game.clone();
+        auto_game.launch_mode = LaunchMode::Auto;
+        let auto_resolved = build_resolved_launch(&auto_game, None, false);
+        assert_eq!(auto_resolved.plan.effective_mode, "custom-command");
+        assert_eq!(
+            auto_resolved.plan.command_preview,
+            resolved.plan.command_preview
+        );
+
+        let tools = HostTools {
+            steam_cli: None,
+            sniper_entry: None,
+            umu_run: None,
+            gamemoderun: Some(PathBuf::from("/usr/bin/gamemoderun")),
+            mangohud: Some(PathBuf::from("/usr/bin/mangohud")),
+        };
+        let runner = FakeRunner::new();
+        execute_resolved_launch(&game, &resolved, &tools, true, "", &runner).unwrap();
+        let spawned = runner.spawned.borrow();
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].program, PathBuf::from("/usr/bin/gamemoderun"));
+        assert_eq!(
+            spawned[0].args,
+            vec![
+                OsString::from("/usr/bin/mangohud"),
+                OsString::from("sh"),
+                OsString::from("-c"),
+                OsString::from("umu-run /games/GGST.exe -fileopenlog"),
+            ]
+        );
+        assert!(spawned[0]
+            .envs
+            .iter()
+            .any(|(k, v)| k == "PROTON_ENABLE_NVAPI" && v == "1"));
+        assert!(spawned[0]
+            .envs
+            .iter()
+            .any(|(k, v)| k == "WINEDLLOVERRIDES" && v == "dwmapi=n,b"));
     }
 
     #[test]

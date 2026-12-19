@@ -45,7 +45,6 @@ pub struct GameDefinition {
     pub supports_sz_modlib: bool,
     pub supports_ue4ss: bool,
     pub has_eac: bool,
-    pub accent_color: String,
     /// Arguments forced automatically when starting modded (e.g. `["-fileopenlog"]`)
     #[serde(default)]
     pub required_mod_args: Vec<String>,

@@ -58,7 +58,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: true,
             supports_ue4ss: true,
             has_eac: false,
-            accent_color: "#3b82f6".into(),
             required_mod_args: vec!["-fileopenlog".into()],
             required_dll_overrides: vec![],
             proton_launch_hint: Some(
@@ -86,7 +85,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: true,
             has_eac: false,
-            accent_color: "#60a5fa".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("WINEDLLOVERRIDES=\"dwmapi=n,b;xapofx1_5=n,b\" %command%".into()),
@@ -112,7 +110,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: true,
             has_eac: false,
-            accent_color: "#2563eb".into(),
             required_mod_args: vec!["-fileopenlog".into()],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("%command% -fileopenlog".into()),
@@ -129,9 +126,9 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             gamebanana_id: Some(6246),
             project_folder: "RED".into(),
             executable_names: vec![
-                "RED/Binaries/Win64/RED-Win64-Shipping-eac-nop-loaded.exe".into(),
                 "DBFighterZ.exe".into(),
                 "RED/Binaries/Win64/RED-Win64-Shipping.exe".into(),
+                "RED/Binaries/Win64/RED-Win64-Shipping-eac-nop-loaded.exe".into(),
             ],
             default_folder_names: vec!["DRAGON BALL FighterZ".into()],
             uses_sig: true,
@@ -139,7 +136,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: true,
-            accent_color: "#38bdf8".into(),
             required_mod_args: vec!["-eac-nop-loaded".into()],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("%command% -eac-nop-loaded".into()),
@@ -162,7 +158,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#3b82f6".into(),
             required_mod_args: vec!["-fileopenlog".into()],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("%command% -fileopenlog".into()),
@@ -183,7 +178,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#60a5fa".into(),
             required_mod_args: vec!["-fileopenlog".into()],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("%command% -fileopenlog".into()),
@@ -204,7 +198,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#38bdf8".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
@@ -228,7 +221,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#3b82f6".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
@@ -249,7 +241,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: true,
             has_eac: false,
-            accent_color: "#60a5fa".into(),
             required_mod_args: vec!["-fileopenlog".into()],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("WINEDLLOVERRIDES=\"dsound=n,b;dinput8=n,b\" %command% -fileopenlog".into()),
@@ -273,7 +264,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: true,
             has_eac: false,
-            accent_color: "#3b82f6".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
@@ -297,7 +287,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#38bdf8".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
@@ -321,7 +310,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#60a5fa".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
@@ -342,7 +330,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: true,
-            accent_color: "#2563eb".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: Some("Requires offline / EAC-disabled executable for modded play.".into()),
@@ -363,7 +350,6 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: false,
             has_eac: false,
-            accent_color: "#3b82f6".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
@@ -387,13 +373,21 @@ fn build_builtin_game_catalog() -> Vec<GameDefinition> {
             supports_sz_modlib: false,
             supports_ue4ss: true,
             has_eac: false,
-            accent_color: "#60a5fa".into(),
             required_mod_args: vec![],
             required_dll_overrides: vec![],
             proton_launch_hint: None,
             notes: Some("Supports Steam PC (Vengeance) as well as custom Switch emulator mod directories.".into()),
         },
     ]
+}
+
+fn fnv1a_32(input: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in input.as_bytes() {
+        hash ^= u32::from(*b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 pub fn truncate_short_name(name: &str, max_chars: usize) -> String {
@@ -585,14 +579,12 @@ pub fn build_installed_game(
         base.id = if let Some(ref app_id) = steam_app_id {
             format!("steam-{}", app_id)
         } else {
-            format!(
-                "custom-{}",
-                if slug.is_empty() {
-                    uuid::Uuid::new_v4().to_string()
-                } else {
-                    slug
-                }
-            )
+            let hash = fnv1a_32(&base.install_dir);
+            if slug.is_empty() {
+                format!("custom-{:08x}", hash)
+            } else {
+                format!("custom-{}-{:08x}", slug, hash)
+            }
         };
         base.short_name = truncate_short_name(&name, 22);
         base.name = name;
@@ -702,6 +694,50 @@ mod tests {
         let from_paks = build_installed_game_from_paks_dir(&paks, None, None, Some(777));
         assert_eq!(from_paks.gamebanana_id, Some(777));
         assert!(from_paks.mods_deploy_dir.ends_with("~mods"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn custom_games_with_same_folder_name_get_distinct_deterministic_ids() {
+        let tmp = std::env::temp_dir().join(format!("unverum-custom-id-{}", uuid::Uuid::new_v4()));
+        let dir_a = tmp.join("a/Game");
+        let dir_b = tmp.join("b/Game");
+        std::fs::create_dir_all(dir_a.join("Proj/Content/Paks")).unwrap();
+        std::fs::create_dir_all(dir_b.join("Proj/Content/Paks")).unwrap();
+
+        let game_a1 = build_installed_game(
+            &dir_a,
+            None,
+            None,
+            GameSource::CustomDirectory,
+            None,
+            None,
+        )
+        .expect("game a1");
+        let game_a2 = build_installed_game(
+            &dir_a,
+            None,
+            None,
+            GameSource::CustomDirectory,
+            None,
+            None,
+        )
+        .expect("game a2");
+        let game_b = build_installed_game(
+            &dir_b,
+            None,
+            None,
+            GameSource::CustomDirectory,
+            None,
+            None,
+        )
+        .expect("game b");
+
+        assert_eq!(game_a1.id, game_a2.id);
+        assert_ne!(game_a1.id, game_b.id);
+        assert!(game_a1.id.starts_with("custom-game-"));
+        assert!(game_b.id.starts_with("custom-game-"));
+        assert_eq!(game_a1.id.len(), "custom-game-".len() + 8);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
