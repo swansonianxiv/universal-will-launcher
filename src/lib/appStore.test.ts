@@ -8,7 +8,7 @@ import {
 } from "./appStore";
 import { formatBytes, formatCompactNumber, formatRelativeUnix, formatSlotIndex } from "./format";
 import { resolveThemeId, THEMES } from "./themes";
-import type { GameLoadoutState, InstalledGame, ModItem } from "../types";
+import type { GameHealthStatus, GameLoadoutState, InstalledGame, ModItem } from "../types";
 
 function makeGame(id: string): InstalledGame {
   return {
@@ -79,6 +79,41 @@ function makeMod(id: string, gameId: string, priority: number): ModItem {
   };
 }
 
+function makeHealth(gameId: string, deployUpToDate: boolean): GameHealthStatus {
+  return {
+    gameId,
+    installExists: true,
+    paksExists: true,
+    defaultSigFound: true,
+    defaultSigName: null,
+    deployedModCount: 1,
+    ue4ssInstalled: false,
+    asiLoaderInstalled: false,
+    dbfzEacBypassReady: false,
+    szModlibInstalled: false,
+    protonLaunchHint: null,
+    warnings: [],
+    deployUpToDate,
+    sameFilesystemForHardlink: true,
+    hasCaseConflictModsDir: false,
+    launchPlan: {
+      gameId,
+      effectiveMode: "steamApplaunch",
+      forcedArgs: [],
+      detectedHookDlls: [],
+      effectiveDllOverrides: [],
+      wineDllOverridesEnv: null,
+      commandPreview: "",
+      steamLaunchOptionsLine: "",
+      detectedProtonName: null,
+      detectedProtonPath: null,
+      compatDataPath: null,
+      steamLocalconfigSynced: true,
+      reason: "",
+    },
+  };
+}
+
 describe("appReducer", () => {
   test("applyLoadout replaces only target game mods, profiles, and deploySlots", () => {
     const start = {
@@ -133,6 +168,37 @@ describe("appReducer", () => {
     });
     state = appReducer(state, { type: "clearCompletedDownloads" });
     expect(state.downloads.map((d) => d.taskId)).toEqual(["t1"]);
+  });
+
+  test("setDeployUpToDate updates matching game health and ignores other games", () => {
+    const start = {
+      ...INITIAL_APP_STATE,
+      health: makeHealth("ggst", true),
+    };
+
+    const ignored = appReducer(start, {
+      type: "setDeployUpToDate",
+      gameId: "dbfz",
+      deployUpToDate: false,
+    });
+    expect(ignored.health).toBe(start.health);
+    expect(ignored.health?.deployUpToDate).toBe(true);
+
+    const updated = appReducer(start, {
+      type: "setDeployUpToDate",
+      gameId: "ggst",
+      deployUpToDate: false,
+    });
+    expect(updated.health?.deployUpToDate).toBe(false);
+    expect(updated.health?.gameId).toBe("ggst");
+    expect(updated.health?.deployedModCount).toBe(1);
+
+    const empty = appReducer(INITIAL_APP_STATE, {
+      type: "setDeployUpToDate",
+      gameId: "ggst",
+      deployUpToDate: true,
+    });
+    expect(empty.health).toBeNull();
   });
 
   test("createLatestRequestGuard invalidates older tokens", () => {

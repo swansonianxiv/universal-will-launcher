@@ -197,11 +197,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   );
 
   const healthGuardRef = useRef(createLatestRequestGuard());
+  const deployStatusGuardRef = useRef(createLatestRequestGuard());
   const conflictsGuardRef = useRef(createLatestRequestGuard());
 
   const refreshHealth = useCallback(
     async (gameId: string) => {
       const isLatest = healthGuardRef.current.next();
+      deployStatusGuardRef.current.invalidate();
       try {
         const h = await client.getGameHealth(gameId);
         if (isLatest()) {
@@ -297,13 +299,36 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       void refreshHealth(activeGame.id);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [
-    activeGame?.id,
-    activeGameMods,
-    state.settings.deployMode,
-    state.settings.customModsDir,
-    refreshHealth,
-  ]);
+  }, [activeGame?.id, state.settings.customModsDir, refreshHealth]);
+
+  const lastDeployStatusGameIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeGame) {
+      lastDeployStatusGameIdRef.current = null;
+      deployStatusGuardRef.current.invalidate();
+      return;
+    }
+    if (lastDeployStatusGameIdRef.current !== activeGame.id) {
+      lastDeployStatusGameIdRef.current = activeGame.id;
+      deployStatusGuardRef.current.invalidate();
+      return;
+    }
+    const gameId = activeGame.id;
+    const timer = window.setTimeout(() => {
+      const isLatest = deployStatusGuardRef.current.next();
+      client
+        .checkDeployUpToDate(gameId)
+        .then((deployUpToDate) => {
+          if (isLatest()) {
+            dispatch({ type: "setDeployUpToDate", gameId, deployUpToDate });
+          }
+        })
+        .catch(() => {
+          // ignore transient errors
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeGame?.id, activeGameMods, state.settings.deployMode, client]);
 
   const conflictsSignature = useMemo(() => {
     if (!activeGame) return "";

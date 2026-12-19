@@ -107,7 +107,7 @@ if (!dryRun && !noPush) {
 
 if (dryRun) {
   console.log(`[dry-run] Current: v${currentVersion} -> Next: ${tag}`);
-  console.log(`[dry-run] Would run local quality gate (tsc, build, cargo test --locked, clippy).`);
+  console.log(`[dry-run] Would run local quality gate (tsc, bun test, build, cargo test --locked, clippy).`);
   console.log(`[dry-run] Would bump manifests + lockfiles, commit "Release ${tag}", tag ${tag}.`);
   console.log(
     noPush
@@ -119,6 +119,7 @@ if (dryRun) {
 
 console.log(`\n==> Running local quality gate for ${tag}...`);
 run("bun", ["x", "tsc", "--noEmit"]);
+run("bun", ["test"]);
 run("bun", ["run", "build"]);
 run("cargo", ["test", "--locked", "--manifest-path", "src-tauri/Cargo.toml"]);
 run("cargo", ["clippy", "--locked", "--manifest-path", "src-tauri/Cargo.toml", "--all-targets", "--", "-D", "warnings"]);

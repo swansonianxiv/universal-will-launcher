@@ -409,7 +409,7 @@ export const ModDetailModal: React.FC<ModDetailModalProps> = ({
 
                       <button
                         disabled={busy}
-                        onClick={() => onInstallFile(mod, file, installedMod?.id)}
+                        onClick={() => onInstallFile(mod, file, hasUpdate ? installedMod?.id : undefined)}
                         className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] flex items-center gap-2 text-xs font-medium text-white shrink-0 disabled:opacity-50 cursor-pointer"
                       >
                         {busy ? (

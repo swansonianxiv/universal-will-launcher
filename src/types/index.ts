@@ -25,7 +25,6 @@ export interface GameDefinition {
   supportsSzModlib: boolean;
   supportsUe4ss: boolean;
   hasEac: boolean;
-  accentColor: string;
   requiredModArgs: string[];
   requiredDllOverrides: string[];
   protonLaunchHint: string | null;

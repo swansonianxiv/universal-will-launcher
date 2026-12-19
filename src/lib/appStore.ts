@@ -83,6 +83,7 @@ export type AppAction =
   | { type: "setSettings"; settings: AppSettings }
   | { type: "setProtocolStatus"; status: ProtocolStatus }
   | { type: "setHealth"; health: GameHealthStatus | null }
+  | { type: "setDeployUpToDate"; gameId: string; deployUpToDate: boolean }
   | { type: "setConflicts"; conflicts: ModConflict[] }
   | { type: "setLastDeployLogs"; logs: string[] }
   | { type: "upsertDownload"; event: DownloadTaskEvent }
@@ -181,6 +182,14 @@ export function appReducer(state: AppStoreState, action: AppAction): AppStoreSta
       return { ...state, protocolStatus: action.status };
     case "setHealth":
       return { ...state, health: action.health };
+    case "setDeployUpToDate":
+      if (!state.health || state.health.gameId !== action.gameId) {
+        return state;
+      }
+      return {
+        ...state,
+        health: { ...state.health, deployUpToDate: action.deployUpToDate },
+      };
     case "setConflicts":
       return { ...state, conflicts: action.conflicts };
     case "setLastDeployLogs":

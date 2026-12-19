@@ -42,6 +42,7 @@ export const api = {
     invoke<string>("install_ue4ss_from_archive", { gameId, archivePath }),
 
   getGameHealth: (gameId: string) => invoke<GameHealthStatus>("get_game_health", { gameId }),
+  checkDeployUpToDate: (gameId: string) => invoke<boolean>("check_deploy_up_to_date", { gameId }),
   syncSteamLaunchOptions: (gameId: string) =>
     invoke<string>("sync_steam_launch_options_cmd", { gameId }),
   prepareDbfzEac: (gameId: string) => invoke<string>("prepare_dbfz_eac", { gameId }),
