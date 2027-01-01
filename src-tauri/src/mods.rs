@@ -83,17 +83,22 @@ pub fn sanitize_folder_name(name: &str) -> String {
     }
 }
 
-pub fn unique_mod_destination_in(base_dir: &Path, preferred_name: &str) -> (String, PathBuf) {
+/// Reserve the directory atomically so concurrent imports cannot share a cleanup target.
+pub fn reserve_mod_destination_in(base_dir: &Path, preferred_name: &str) -> Result<(String, PathBuf), String> {
     let base_name = sanitize_folder_name(preferred_name);
-    let mut candidate_name = base_name.clone();
-    let mut candidate_path = base_dir.join(&candidate_name);
+    let mut name = base_name.clone();
     let mut counter = 2usize;
-    while candidate_path.exists() {
-        candidate_name = format!("{} ({})", base_name, counter);
-        candidate_path = base_dir.join(&candidate_name);
-        counter += 1;
+    loop {
+        let path = base_dir.join(&name);
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok((name, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                name = format!("{base_name} ({counter})");
+                counter += 1;
+            }
+            Err(e) => return Err(format!("Failed reserving mod directory: {e}")),
+        }
     }
-    (candidate_name, candidate_path)
 }
 
 pub fn write_mod_metadata_json(dest_dir: &Path, meta: &UnverumModJson) {
@@ -261,13 +266,13 @@ pub fn replace_mod_folder_and_preserve_state(
         let _ = fs::remove_dir_all(&backup_path);
         (existing.folder_name.clone(), canon_target)
     } else {
-        let (fname, dest) =
-            unique_mod_destination_in(&fallback_mods_root.join(&existing.game_id), &existing.name);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).ok();
+        let game_dir = fallback_mods_root.join(&existing.game_id);
+        fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+        let (fname, dest) = reserve_mod_destination_in(&game_dir, &existing.name)?;
+        if let Err(e) = fs::rename(staged_dir, &dest) {
+            let _ = fs::remove_dir(&dest);
+            return Err(format!("Failed placing updated mod folder: {e}"));
         }
-        fs::rename(staged_dir, &dest)
-            .map_err(|e| format!("Failed placing updated mod folder: {}", e))?;
         (fname, dest)
     };
 
@@ -355,8 +360,9 @@ pub fn install_ue4ss_archive_into(archive_path: &Path, bin_dir: &Path) -> Result
     }
     let stage = std::env::temp_dir().join(format!(
         "unverum-ue4ss-install-{}",
-        &uuid::Uuid::new_v4().to_string()[..8]
+        uuid::Uuid::new_v4()
     ));
+    fs::create_dir(&stage).map_err(|e| format!("Failed creating UE4SS staging directory: {e}"))?;
     let res = (|| {
         extract_archive_raw(archive_path, &stage)?;
         let src_root = unwrap_ue4ss_staging_root(&stage);
@@ -1894,12 +1900,28 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_imports_reserve_distinct_directories() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let (_, first) = reserve_mod_destination_in(&root, "Skin").unwrap();
+        let (_, second) = reserve_mod_destination_in(&root, "Skin").unwrap();
+        assert!(first.is_dir() && second.is_dir());
+        assert_ne!(first, second);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn staging_verification_rejects_symlinks() {
         let tmp = std::env::temp_dir().join(format!("unverum-stage-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("/etc/passwd", tmp.join("evil.pak")).unwrap();
+            let file = tmp.join("test.pak");
+            fs::write(&file, b"fixture").unwrap();
+            fs::hard_link(&file, tmp.join("alias.pak")).unwrap();
+            assert!(verify_staged_tree(&tmp).is_err());
+            fs::remove_file(tmp.join("alias.pak")).unwrap();
+            std::os::unix::fs::symlink(&file, tmp.join("evil.pak")).unwrap();
             assert!(verify_staged_tree(&tmp).is_err());
         }
         let _ = fs::remove_dir_all(&tmp);

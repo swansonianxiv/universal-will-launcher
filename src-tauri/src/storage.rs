@@ -813,10 +813,17 @@ pub fn resolve_mods_root_dir(settings: &AppSettings) -> PathBuf {
     dir
 }
 
-pub fn resolve_game_mods_dir(settings: &AppSettings, game_id: &str) -> PathBuf {
+pub fn resolve_game_mods_dir(settings: &AppSettings, game_id: &str) -> Result<PathBuf, String> {
+    if Path::new(game_id).file_name() != Some(game_id.as_ref()) {
+        return Err("Invalid game directory name".into());
+    }
     let dir = resolve_mods_root_dir(settings).join(game_id);
-    let _ = fs::create_dir_all(&dir);
-    dir
+    match fs::create_dir(&dir) {
+        Ok(()) => Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists
+            && dir.symlink_metadata().is_ok_and(|m| m.is_dir()) => Ok(dir),
+        Err(e) => Err(format!("Cannot use game mods directory: {e}")),
+    }
 }
 
 pub fn downloads_dir() -> PathBuf {
@@ -1165,6 +1172,24 @@ pub fn match_shared_profile_mods(
 mod tests {
     use super::*;
     use crate::models::{GameSource, LaunchMode};
+
+    #[test]
+    fn game_mods_directory_requires_a_real_child_directory() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let settings = AppSettings {
+            custom_mods_dir: Some(root.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        for invalid in ["", ".", "..", "../game", "/game", "game/sub"] {
+            assert!(resolve_game_mods_dir(&settings, invalid).is_err());
+        }
+        for _ in 0..2 {
+            assert_eq!(resolve_game_mods_dir(&settings, "game").unwrap(), root.join("game"));
+        }
+        std::os::unix::fs::symlink(root.join("game"), root.join("alias")).unwrap();
+        assert!(resolve_game_mods_dir(&settings, "alias").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn sample_game(id: &str, root: &str) -> InstalledGame {
         InstalledGame {

@@ -14,7 +14,7 @@ use crate::mods::{
     deploy_mods, detect_conflicts, extract_or_import_source, inspect_mod_folder,
     install_ue4ss_archive_into, is_deploy_up_to_date, preserve_mod_fields_on_replace,
     replace_mod_folder_and_preserve_state, safe_remove_mod_dirs_within, split_category_parts,
-    unique_mod_destination_in, update_mod_json_categories, write_mod_metadata_json,
+    reserve_mod_destination_in, update_mod_json_categories, write_mod_metadata_json,
     UnverumModJson,
 };
 use crate::steam;
@@ -216,7 +216,7 @@ pub async fn import_local_mod(
     source_path: String,
     custom_name: Option<String>,
 ) -> Result<InstalledModResult, String> {
-    let game_mods_base = state.read(|data| resolve_game_mods_dir(&data.settings, &game_id));
+    let game_mods_base = state.read(|data| resolve_game_mods_dir(&data.settings, &game_id))?;
     let (folder_name, dest_path, derived_name) = tauri::async_runtime::spawn_blocking(move || {
         let src = PathBuf::from(&source_path);
         if !src.exists() {
@@ -232,7 +232,7 @@ pub async fn import_local_mod(
                     .unwrap_or_else(|| "Imported Mod".to_string())
             });
 
-        let (folder_name, dest_path) = unique_mod_destination_in(&game_mods_base, &derived_name);
+        let (folder_name, dest_path) = reserve_mod_destination_in(&game_mods_base, &derived_name)?;
         if let Err(err) = extract_or_import_source(&src, &dest_path) {
             let _ = fs::remove_dir_all(&dest_path);
             return Err(err);
@@ -694,7 +694,7 @@ pub async fn gb_download_and_install(
     let (existing_target, mods_root, allowed_roots, game_mods_base) = state.read(|data| {
         let mods_root = resolve_mods_root_dir(&data.settings);
         let allowed_roots = allowed_mods_roots(&data.settings);
-        let game_mods_base = resolve_game_mods_dir(&data.settings, &game_id);
+        let game_mods_base = resolve_game_mods_dir(&data.settings, &game_id)?;
         let existing_target = if let Some(ref target_id) = replace_mod_id {
             let found = data
                 .mods
@@ -709,7 +709,7 @@ pub async fn gb_download_and_install(
         Ok::<_, String>((existing_target, mods_root, allowed_roots, game_mods_base))
     })?;
 
-    let task_id = format!("dl-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let task_id = format!("dl-{}", uuid::Uuid::new_v4());
     let reporter = DownloadReporter::new(
         task_id.clone(),
         game_id.clone(),
@@ -784,7 +784,8 @@ pub async fn gb_download_and_install(
                 &game_mods_base
             };
             let staging_dir = staging_parent
-                .join(format!(".staging-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+                .join(format!(".staging-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&staging_dir).map_err(|e| format!("Failed staging update: {e}"))?;
             let extract_res = extract_or_import_source(&archive_path, &staging_dir);
             let _ = fs::remove_file(&archive_path);
             if let Err(err) = extract_res {
@@ -800,7 +801,7 @@ pub async fn gb_download_and_install(
                 date_updated,
             )
         } else {
-            let (folder_name, dest_path) = unique_mod_destination_in(&game_mods_base, &mod_name_bg);
+            let (folder_name, dest_path) = reserve_mod_destination_in(&game_mods_base, &mod_name_bg)?;
             let extract_res = extract_or_import_source(&archive_path, &dest_path);
             let _ = fs::remove_file(&archive_path);
             if let Err(err) = extract_res {
@@ -851,30 +852,16 @@ pub async fn gb_download_and_install(
 fn resolve_deep_link_file(
     payload: &DeepLinkInstallPayload,
     mod_summary: &GameBananaModSummary,
-) -> Option<GameBananaFile> {
-    payload
-        .file_id
-        .and_then(|fid| mod_summary.files.iter().find(|f| f.id == fid).cloned())
-        .or_else(|| {
-            payload.file_id.and_then(|fid| {
-                let valid_host = payload.download_url.starts_with("https://gamebanana.com/")
-                    || payload.download_url.starts_with("https://files.gamebanana.com/");
-                if valid_host {
-                    Some(GameBananaFile {
-                        id: fid,
-                        file_name: format!("mod_{}_file_{}.zip", payload.mod_id, fid),
-                        file_size: 0,
-                        description: String::new(),
-                        download_url: payload.download_url.clone(),
-                        download_count: 0,
-                        date_added: 0,
-                    })
-                } else {
-                    None
-                }
-            })
-        })
-        .or_else(|| mod_summary.files.first().cloned())
+) -> Result<Option<GameBananaFile>, String> {
+    if payload.mod_id != mod_summary.id {
+        return Err("GameBanana returned a different submission.".into());
+    }
+    match payload.file_id {
+        Some(id) => mod_summary.files.iter().find(|file| file.id == id).cloned()
+            .map(Some)
+            .ok_or_else(|| "This file is no longer listed for this submission. Open the mod page to choose a current file.".into()),
+        None => Ok(mod_summary.files.first().cloned()),
+    }
 }
 
 #[tauri::command]
@@ -887,7 +874,7 @@ pub async fn resolve_unverum_uri(
         .fetch_mod_details(&payload.model_type, payload.mod_id)
         .await?;
 
-    let matched_file = resolve_deep_link_file(&payload, &mod_summary);
+    let matched_file = resolve_deep_link_file(&payload, &mod_summary)?;
 
     let matched_game_id = state.read(|data| {
         if let Some(gb_gid) = mod_summary.game_id {
@@ -1015,7 +1002,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_deep_link_file_synthesizes_fallback_only_for_gamebanana_hosts() {
+    fn deep_links_only_select_files_listed_for_the_submission() {
         let summary = GameBananaModSummary {
             id: 42,
             model_type: "Mod".into(),
@@ -1052,27 +1039,13 @@ mod tests {
             }],
         };
 
-        let valid_payload = DeepLinkInstallPayload {
-            raw_uri: "unverum://https://gamebanana.com/mmdl/999,Mod,42".into(),
-            download_url: "https://gamebanana.com/mmdl/999".into(),
-            model_type: "Mod".into(),
-            mod_id: 42,
-            file_id: Some(999),
-        };
-        let fallback = resolve_deep_link_file(&valid_payload, &summary).unwrap();
-        assert_eq!(fallback.id, 999);
-        assert_eq!(fallback.file_name, "mod_42_file_999.zip");
-        assert_eq!(fallback.download_url, "https://gamebanana.com/mmdl/999");
-
-        let untrusted_payload = DeepLinkInstallPayload {
-            raw_uri: "unverum://https://evil.example/mmdl/999,Mod,42".into(),
-            download_url: "https://evil.example/mmdl/999".into(),
-            model_type: "Mod".into(),
-            mod_id: 42,
-            file_id: Some(999),
-        };
-        let rejected = resolve_deep_link_file(&untrusted_payload, &summary).unwrap();
-        assert_eq!(rejected.id, 100);
-        assert_eq!(rejected.file_name, "primary.zip");
+        let stale = gamebanana::parse_unverum_uri("unverum:https://gamebanana.com/mmdl/999,Mod,42").unwrap();
+        assert!(resolve_deep_link_file(&stale, &summary).is_err());
+        let matching = gamebanana::parse_unverum_uri("unverum:https://gamebanana.com/mmdl/100,Mod,42").unwrap();
+        let file = resolve_deep_link_file(&matching, &summary).unwrap().unwrap();
+        assert_eq!(file.download_url, summary.files[0].download_url);
+        let page = gamebanana::parse_unverum_uri("https://gamebanana.com/mods/42").unwrap();
+        assert_eq!(resolve_deep_link_file(&page, &summary).unwrap().unwrap().id, 100);
+        assert!(resolve_deep_link_file(&DeepLinkInstallPayload { mod_id: 43, ..matching }, &summary).is_err());
     }
 }

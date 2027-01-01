@@ -126,6 +126,14 @@ pub struct GameBananaClient {
     subcategory_counts_cache: Mutex<SubcategoryCountsCache>,
 }
 
+fn trusted_gamebanana_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(url.host_str(), Some("gamebanana.com" | "files.gamebanana.com" | "www.gamebanana.com"))
+}
+
 impl GameBananaClient {
     pub fn with_base_url(base_url: impl Into<String>) -> Self {
         let http = reqwest::Client::builder()
@@ -134,6 +142,13 @@ impl GameBananaClient {
                 env!("CARGO_PKG_VERSION"),
                 " (+https://github.com/swansonianxiv/universal-will-launcher)"
             ))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 || !trusted_gamebanana_url(attempt.url()) {
+                    attempt.error("Blocked GameBanana redirect")
+                } else {
+                    attempt.follow()
+                }
+            }))
             .connect_timeout(Duration::from_secs(20))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
@@ -745,12 +760,27 @@ impl GameBananaClient {
         task_id: &str,
         download_url: &str,
         file_name: &str,
+        on_progress: impl FnMut(u64, u64),
+    ) -> Result<PathBuf, String> {
+        let url = reqwest::Url::parse(download_url).map_err(|_| "Invalid download URL")?;
+        if !trusted_gamebanana_url(&url) {
+            return Err("Expected a secure GameBanana download URL.".into());
+        }
+        self.stream_archive(dest_dir, task_id, url, file_name, on_progress).await
+    }
+
+    async fn stream_archive(
+        &self,
+        dest_dir: &Path,
+        task_id: &str,
+        url: reqwest::Url,
+        file_name: &str,
         mut on_progress: impl FnMut(u64, u64),
     ) -> Result<PathBuf, String> {
         let safe_name = crate::mods::sanitize_folder_name(file_name);
         let target_path = dest_dir.join(format!("{}_{}", task_id, safe_name));
 
-        let resp = tokio::time::timeout(API_TIMEOUT, self.http.get(download_url).send())
+        let resp = tokio::time::timeout(API_TIMEOUT, self.http.get(url).send())
             .await
             .map_err(|_| "Download timed out waiting for GameBanana server response.".to_string())?
             .map_err(|e| format!("Download request failed: {}", e))?;
@@ -760,7 +790,7 @@ impl GameBananaClient {
         }
 
         let total_bytes = resp.content_length().unwrap_or(0);
-        let mut file = tokio::fs::File::create(&target_path)
+        let mut file = tokio::fs::File::create_new(&target_path)
             .await
             .map_err(|e| format!("Failed creating download file: {}", e))?;
 
@@ -814,7 +844,7 @@ pub fn parse_unverum_uri(raw: &str) -> Result<DeepLinkInstallPayload, String> {
         .or_else(|| trimmed.strip_prefix("unverum:"))
     {
         let parts: Vec<&str> = stripped.split(',').collect();
-        if parts.len() < 3 {
+        if parts.len() != 3 {
             return Err(format!(
                 "Invalid Unverum 1-click link format (expected url,ModelType,ModId): {}",
                 trimmed
@@ -828,19 +858,21 @@ pub fn parse_unverum_uri(raw: &str) -> Result<DeepLinkInstallPayload, String> {
             .parse::<u64>()
             .map_err(|_| format!("Invalid mod ID in URI: {}", parts[2]))?;
 
-        static FILE_ID_RE: OnceLock<Regex> = OnceLock::new();
-        let file_id = FILE_ID_RE
-            .get_or_init(|| Regex::new(r"(\d+)$").expect("valid file_id regex"))
-            .captures(&download_url)
-            .and_then(|c| c.get(1))
-            .and_then(|m| m.as_str().parse::<u64>().ok());
+        let url = reqwest::Url::parse(&download_url).map_err(|_| "Invalid one-click URL")?;
+        if !trusted_gamebanana_url(&url) {
+            return Err("Expected a secure GameBanana one-click URL.".into());
+        }
+        let file_id = url.path().strip_prefix("/mmdl/")
+            .or_else(|| url.path().strip_prefix("/dl/"))
+            .and_then(|id| id.parse::<u64>().ok())
+            .ok_or("Invalid GameBanana file ID")?;
 
         return Ok(DeepLinkInstallPayload {
             raw_uri: trimmed.to_string(),
             download_url,
             model_type,
             mod_id,
-            file_id,
+            file_id: Some(file_id),
         });
     }
 
@@ -997,11 +1029,13 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("unverum-gb-dl-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let mut progress_updates = Vec::new();
+        let local_url = format!("http://{addr}/dl/9");
+        assert!(client.download_archive(&tmp, "dl-1", &local_url, "skin.zip", |_, _| {}).await.is_err());
         let dl_path = client
-            .download_archive(
+            .stream_archive(
                 &tmp,
                 "dl-1",
-                &format!("http://{}/dl/9", addr),
+                local_url.parse().unwrap(),
                 "skin.zip",
                 |done, total| progress_updates.push((done, total)),
             )
@@ -1022,6 +1056,22 @@ mod tests {
         assert_eq!(parsed.model_type, "Mod");
         assert_eq!(parsed.mod_id, 543210);
         assert_eq!(parsed.file_id, Some(1234567));
+    }
+
+    #[test]
+    fn rejects_untrusted_or_ambiguous_one_click_downloads() {
+        for url in [
+            "http://gamebanana.com/mmdl/12",
+            "https://gamebanana.com.example.org/mmdl/12",
+            "https://user@gamebanana.com/mmdl/12",
+            "https://gamebanana.com:8443/mmdl/12",
+            "https://gamebanana.com/mods/12",
+            "https://gamebanana.com/mmdl/",
+        ] {
+            assert!(parse_unverum_uri(&format!("unverum:{url},Mod,42")).is_err());
+        }
+        let parsed = parse_unverum_uri("unverum:https://gamebanana.com/mmdl/12?x=99,Mod,42").unwrap();
+        assert_eq!(parsed.file_id, Some(12));
     }
 
     #[test]

@@ -210,6 +210,9 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Failed reading zip entry: {}", e))?;
+        if entry.is_symlink() {
+            return Err("Archive rejected: ZIP contains a symbolic link".into());
+        }
         let Some(enclosed) = entry.enclosed_name() else {
             continue;
         };
@@ -243,6 +246,16 @@ pub(crate) fn verify_staged_tree(staging_dir: &Path) -> Result<(), String> {
                 entry.file_name().to_string_lossy()
             ));
         }
+        if !entry.file_type().is_dir() && !entry.file_type().is_file() {
+            return Err("Archive rejected: contains a special file".into());
+        }
+        #[cfg(unix)]
+        if entry.file_type().is_file() {
+            use std::os::unix::fs::MetadataExt;
+            if entry.metadata().map_err(|e| e.to_string())?.nlink() > 1 {
+                return Err("Archive rejected: contains a hard link".into());
+            }
+        }
         let canon = fs::canonicalize(entry.path())
             .map_err(|e| format!("Failed verifying extracted path: {}", e))?;
         if !canon.starts_with(&canon_root) {
@@ -259,11 +272,8 @@ where
     F: FnOnce(&Path) -> Result<(), String>,
 {
     let parent = dest_dir.parent().unwrap_or_else(|| Path::new("."));
-    let stage = parent.join(format!(
-        ".uwl-stage-{}",
-        &uuid::Uuid::new_v4().to_string()[..8]
-    ));
-    fs::create_dir_all(&stage)
+    let stage = parent.join(format!(".uwl-stage-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&stage)
         .map_err(|e| format!("Failed creating staging directory: {}", e))?;
 
     let result = (|| {
